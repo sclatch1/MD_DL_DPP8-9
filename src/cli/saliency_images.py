@@ -1,4 +1,4 @@
-"""Run three attribution methods on two saved images by default.
+"""Run three attribution methods on every saved image in the selected split.
 
 Run from the repository root with python -m src.cli.saliency_images --help.
 Inputs are image safetensors produced by preprocess_images, not coordinates.
@@ -35,12 +35,12 @@ def load_model(checkpoint, device):
     return model.to(device).eval()
 
 
-def load_images(directory, limit=2, split='train'):
-    """Walk shard/batch files in order, stopping after limit individual images."""
+def load_images(directory, split='train'):
+    """Yield every image in shard/batch order without accumulating the dataset."""
     directory = Path(directory)
     if not directory.is_dir():
         raise FileNotFoundError(f'Image directory does not exist: {directory}')
-    samples = []
+    count = 0
     for path in sorted(directory.rglob('*.safetensors')):
         with safe_open(str(path), framework='pt', device='cpu') as f:
             metadata = f.metadata() or {}
@@ -55,28 +55,23 @@ def load_images(directory, limit=2, split='train'):
             for key in ('labels', 'num_atoms'):
                 if f.get_slice(key).get_shape() != [shape[0]]:
                     raise ValueError(f'{path}: invalid {key} shape')
-            take = min(limit - len(samples), shape[0])
-            print(f'Loading {take} image(s) from {path}', flush=True)
-            images = f.get_slice('images')[:take].clone()
-            labels = f.get_slice('labels')[:take]
-            counts = f.get_slice('num_atoms')[:take]
-            for i in range(take):
-                x = images[i:i+1].contiguous()
-                n = int(counts[i])
+            print(f'Reading {shape[0]} image(s) from {path}', flush=True)
+            for i in range(shape[0]):
+                x = f.get_slice('images')[i:i+1].clone().contiguous()
+                label = int(f.get_slice('labels')[i:i+1].item())
+                n = int(f.get_slice('num_atoms')[i:i+1].item())
                 if x.dtype != torch.float32 or not torch.isfinite(x).all() or x.min() < 0 or x.max() > 1:
                     raise ValueError(f'{path}: expected finite float32 images in [0, 1]')
                 if not 0 < n <= 168 * 168 or torch.count_nonzero(x.flatten(2)[:, :, n:]):
                     raise ValueError(f'{path}: invalid atom count or padding')
-                samples.append(dict(images=x, label=int(labels[i]), num_atoms=n,
+                count += 1
+                yield dict(images=x, label=label, num_atoms=n,
                                     tensor_file=str(path.resolve()), index_in_file=i,
                                     split=split,
                                     source_shard=source,
-                                    source_index=int(metadata.get('start', '0')) + i))
-        return samples
-        # if len(samples) == limit:
-        #     print(f'Loaded {len(samples)} images total; stopping at the limit.', flush=True)
-        #     return samples
-    raise ValueError(f"Couldn't open the directory {directory}")
+                                    source_index=int(metadata.get('start', '0')) + i)
+    if count == 0:
+        raise ValueError(f'No {split} images found in {directory}')
 
 
 def run_methods(model, x, target, steps, perturbations):
@@ -138,19 +133,18 @@ def main():
     parser.add_argument('--image-dir', type=Path, required=True)
     parser.add_argument('--checkpoint', type=Path, required=True, help='Trusted model checkpoint')
     parser.add_argument('--output-dir', type=Path, required=True)
-    parser.add_argument('--max-samples', type=int, default=2)
     parser.add_argument('--split', choices=['train', 'val', 'test', 'external'], default='train')
     parser.add_argument('--steps', type=int, default=50)
     parser.add_argument('--perturbations', type=int, default=8)
     parser.add_argument('--device', default='cuda' if torch.cuda.is_available() else 'cpu')
     args = parser.parse_args()
-    if min(args.max_samples, args.steps, args.perturbations) < 1:
-        parser.error('Sample count, steps, and perturbations must be positive')
+    if min(args.steps, args.perturbations) < 1:
+        parser.error('Steps and perturbations must be positive')
     if args.output_dir.exists():
         parser.error('Use a new output directory')
 
     torch.manual_seed(42)
-    samples = load_images(args.image_dir, args.max_samples, args.split)
+    samples = load_images(args.image_dir, args.split)
     model = load_model(args.checkpoint, args.device)  # Sets eval mode.
     args.output_dir.mkdir(parents=True)
     settings = {key: str(value) if isinstance(value, Path) else value for key, value in vars(args).items()}
@@ -158,12 +152,13 @@ def main():
                     occlusion_window=[1, 1, 1])
     (args.output_dir / 'settings.json').write_text(json.dumps(settings, indent=2))
 
+    processed = 0
     for i, sample in enumerate(samples):
         x = sample['images'].to(args.device)
         with torch.no_grad():
             logits = model(x)
         target = int(logits.argmax(1).item())
-        print(f'Sample {i+1}/{len(samples)}: label={sample["label"]}, target={target}', flush=True)
+        print(f'Sample {i+1}: label={sample["label"]}, target={target}', flush=True)
         results = run_methods(model, x, target, args.steps, args.perturbations)
         target_file = args.output_dir / f'sample_{i:03d}.pt'
         temporary = target_file.with_suffix('.part')
@@ -173,6 +168,8 @@ def main():
         save_pngs(sample, results, png_dir)
         print(f'Saved {target_file}', flush=True)
         print(f'Saved PNG previews to {png_dir}', flush=True)
+        processed += 1
+    print(f'Finished: processed all {processed} images in split {args.split}.', flush=True)
 
 
 if __name__ == '__main__':
