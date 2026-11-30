@@ -13,5 +13,5 @@ python3 -m src.cli.saliency_images \
   --image-dir "$image_dir" \
   --checkpoint "$checkpoint_path" \
   --output-dir "$output_dir" \
-  --split "$split" \ß
+  --split "$split" \
   2>&1
