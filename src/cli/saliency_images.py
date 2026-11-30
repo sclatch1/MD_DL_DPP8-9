@@ -72,10 +72,11 @@ def load_images(directory, limit=2, split='train'):
                                     split=split,
                                     source_shard=source,
                                     source_index=int(metadata.get('start', '0')) + i))
+        return samples
         # if len(samples) == limit:
         #     print(f'Loaded {len(samples)} images total; stopping at the limit.', flush=True)
         #     return samples
-
+    raise ValueError(f"Couldn't open the directory {directory}")
 
 
 def run_methods(model, x, target, steps, perturbations):
