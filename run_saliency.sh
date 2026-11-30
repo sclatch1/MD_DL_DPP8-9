@@ -14,5 +14,4 @@ python3 -m src.cli.saliency_images \
   --checkpoint "$checkpoint_path" \
   --output-dir "$output_dir" \
   --split "$split" \
-  --max-samples 2 \
   2>&1
