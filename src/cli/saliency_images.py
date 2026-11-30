@@ -72,10 +72,10 @@ def load_images(directory, limit=2, split='train'):
                                     split=split,
                                     source_shard=source,
                                     source_index=int(metadata.get('start', '0')) + i))
-        if len(samples) == limit:
-            print(f'Loaded {len(samples)} images total; stopping at the limit.', flush=True)
-            return samples
-    raise ValueError(f'Found {len(samples)} {split} images in {directory}; need {limit}')
+        # if len(samples) == limit:
+        #     print(f'Loaded {len(samples)} images total; stopping at the limit.', flush=True)
+        #     return samples
+
 
 
 def run_methods(model, x, target, steps, perturbations):
