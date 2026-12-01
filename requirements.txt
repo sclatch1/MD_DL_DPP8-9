@@ -1,4 +1,5 @@
 scipy
+scikit-image>=0.21,<0.27
 matplotlib
 datasets
 safetensors
