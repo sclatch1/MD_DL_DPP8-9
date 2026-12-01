@@ -1,6 +1,8 @@
-# Captum is the only extra package needed by src/utils/interpretability.py.
+# Dependencies for attribution and Adebayo similarity metrics.
 # Torch is installed by install_interpretability_env.sh so you can choose CPU or CUDA.
 captum
 numpy
 fvcore
 safetensors
+scipy
+scikit-image>=0.21,<0.27

@@ -7,22 +7,36 @@ import torch
 
 from src.cli.saliency_images import load_images, load_model
 from src.interpretability.layer_randomization import LAYERS, run_independent_randomization
+from src.interpretability.sanity_config import (
+    DEFAULT_IG_BATCH_SIZE, DEFAULT_IG_STEPS, DEFAULT_PERTURBATIONS,
+    DEFAULT_SAVE_ATTRIBUTIONS, DEFAULT_SEEDS, DEFAULT_SPLIT, DEFAULT_TARGET,
+)
+
+# CLI defaults. Captum and experiment defaults come from sanity_config.py above;
+# each corresponding command-line option overrides its default for this run.
+DEFAULT_DEVICE = 'cuda' if torch.cuda.is_available() else 'cpu'
 
 
 def main():
+    """Parse terminal options and run the complete saved-image experiment.
+
+    Load the trusted checkpoint, hash it for provenance, and stream all images
+    in the selected split into the runner. Write results to --output-dir; the
+    runner rejects an existing output directory. No notebook is required.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--image-dir', type=Path, required=True)
     parser.add_argument('--checkpoint', type=Path, required=True, help='Trusted SCNN checkpoint')
     parser.add_argument('--output-dir', type=Path, required=True, help='New directory for this run')
-    parser.add_argument('--split', default='train')
+    parser.add_argument('--split', default=DEFAULT_SPLIT)
     parser.add_argument('--layers', nargs='+', choices=LAYERS, default=LAYERS)
-    parser.add_argument('--seeds', nargs='+', type=int, default=[42, 43, 44])
-    parser.add_argument('--device', default='cuda' if torch.cuda.is_available() else 'cpu')
-    parser.add_argument('--steps', type=int, default=50)
-    parser.add_argument('--ig-batch-size', type=int, default=1)
-    parser.add_argument('--perturbations', type=int, default=8)
-    parser.add_argument('--target', type=int, default=None)
-    parser.add_argument('--save-attributions', action='store_true',
+    parser.add_argument('--seeds', nargs='+', type=int, default=DEFAULT_SEEDS)
+    parser.add_argument('--device', default=DEFAULT_DEVICE)
+    parser.add_argument('--steps', type=int, default=DEFAULT_IG_STEPS)
+    parser.add_argument('--ig-batch-size', type=int, default=DEFAULT_IG_BATCH_SIZE)
+    parser.add_argument('--perturbations', type=int, default=DEFAULT_PERTURBATIONS)
+    parser.add_argument('--target', type=int, default=DEFAULT_TARGET)
+    parser.add_argument('--save-attributions', action='store_true', default=DEFAULT_SAVE_ATTRIBUTIONS,
                         help='Also save trained and randomized maps as .pt files (large)')
     args = parser.parse_args()
     model = load_model(args.checkpoint, args.device)

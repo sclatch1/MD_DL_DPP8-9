@@ -10,6 +10,7 @@ import json
 import math
 from pathlib import Path
 
+import captum
 import torch
 
 from src.cli.saliency_images import run_methods
@@ -17,12 +18,27 @@ from src.models.SCNN import SCNN
 from src.interpretability.adebayo_metrics import (
     METRICS, METRIC_SETTINGS, similarity_metrics, spatial_dependencies,
 )
+from src.interpretability.sanity_config import (
+    DEFAULT_IG_BATCH_SIZE, DEFAULT_IG_STEPS, DEFAULT_PERTURBATIONS,
+    DEFAULT_SAVE_ATTRIBUTIONS, DEFAULT_SEEDS, DEFAULT_TARGET,
+    LAYERS, METHODS, OCCLUSION_WINDOW,
+)
 
-LAYERS = ('conv1', 'conv2', 'fc1', 'fc2', 'fc3')
-METHODS = ('integrated_gradients', 'saliency', 'occlusion')
+# Configuration defaults are imported above from sanity_config.py.
+# Run-specific values are supplied to run_independent_randomization().
+SAMPLE_FIELDS = ('sample_id', 'tensor_file', 'index_in_file', 'source_shard',
+                 'source_index', 'split', 'label', 'num_atoms')
+METRIC_FIELDS = (*SAMPLE_FIELDS, 'layer', 'seed', 'method', 'target',
+                 'trained_prediction', 'randomized_prediction', 'trained_target_logit',
+                 'randomized_target_logit', 'ig_abs_delta', *METRICS)
 
 
 def validate_layers(model, layers):
+    """Check that model is an SCNN and layers are distinct supported layer names.
+
+    Return None on success; raise ValueError for another architecture, an empty
+    selection, duplicate names or names outside LAYERS. Nothing is modified.
+    """
     if not isinstance(model, SCNN):
         raise ValueError('Independent layer checks require an SCNN checkpoint')
     if not layers or len(set(layers)) != len(layers) or set(layers) - set(LAYERS):
@@ -32,6 +48,8 @@ def validate_layers(model, layers):
 def randomize_layer(model, layer, seed):
     """Return a fresh eval-mode copy; preserve the trained model and caller RNG.
 
+    model is the trained SCNN, layer is one name in LAYERS, and seed identifies
+    a repeat. Only that layer's weights and bias change; other layers stay trained.
     Reset on CPU so a seed identifies the same weights on CPU and CUDA. Mix the
     layer name into the seed to use separate deterministic streams per layer.
     """
@@ -51,9 +69,15 @@ class MetricSummary:
     """Online mean and sample SD (ddof=1), retaining undefined-value counts."""
 
     def __init__(self):
+        """Create empty per-layer, per-method, per-metric running statistics."""
         self.groups = {}
 
     def add(self, layer, method, metrics):
+        """Add a name-to-score dictionary to the selected layer/method groups.
+
+        Update mean and squared deviations online (Welford's algorithm), without
+        retaining every score. Nonfinite values affect only the undefined count.
+        """
         for metric, value in metrics.items():
             key = (layer, method, metric)
             state = self.groups.setdefault(key, dict(total=0, count=0, mean=0., m2=0.))
@@ -66,6 +90,11 @@ class MetricSummary:
             state['m2'] += delta * (value - state['mean'])
 
     def rows(self):
+        """Return CSV-ready dictionaries of means, sample SDs and valid counts.
+
+        Mean is None with no valid observations; SD is None below two. CSV writes
+        these as blank fields. Reading rows does not reset the running statistics.
+        """
         rows = []
         for (layer, method, metric), state in self.groups.items():
             n = state['count']
@@ -78,6 +107,10 @@ class MetricSummary:
 
 
 def _write_csv(path, rows):
+    """Write a nonempty list of dictionaries to a Path, including a header.
+
+    Use the first row's keys as columns. This replaces that file's contents.
+    """
     with path.open('w', newline='') as handle:
         writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
         writer.writeheader()
@@ -85,16 +118,25 @@ def _write_csv(path, rows):
 
 
 def run_independent_randomization(model, samples, output_dir, *, layers=LAYERS,
-                                 seeds=(42, 43, 44), steps=50, ig_batch_size=1,
-                                 perturbations=8, target=None, save_attributions=False,
+                                 seeds=DEFAULT_SEEDS, steps=DEFAULT_IG_STEPS,
+                                 ig_batch_size=DEFAULT_IG_BATCH_SIZE,
+                                 perturbations=DEFAULT_PERTURBATIONS, target=DEFAULT_TARGET,
+                                 save_attributions=DEFAULT_SAVE_ATTRIBUTIONS,
                                  provenance=None):
     """Stream saved-image samples (the dictionaries yielded by load_images).
+
+    Supply a trained SCNN, a sample iterator, and a new output directory. layers
+    and seeds select the experiments; steps, ig_batch_size and perturbations
+    control Captum work. target=None uses each trained prediction. Optional raw
+    maps are saved when save_attributions=True; provenance is recorded metadata.
 
     Fix each sample's target to the trained prediction (or explicit target).
     Compute its trained reference once, then evaluate every (layer, seed).
     summary.csv pools sample/seed pairs. seed_means_summary.csv first averages
     samples per seed, then reports mean/SD across seeds. Neither SD is a standard
     error or evidence of independent MD frames. Raw maps are optional for storage.
+    Return the pooled summary rows and write individual metrics, all summaries,
+    settings and a completion marker. Leave partial files if a run fails.
     """
     layers, seeds = tuple(layers), tuple(seeds)
     validate_layers(model, layers)
@@ -110,14 +152,13 @@ def run_independent_randomization(model, samples, output_dir, *, layers=LAYERS,
                     seed_derivation='SHA256(layer:seed), first 8 bytes little endian mod 2**63',
                     target=target, target_policy='trained_prediction' if target is None else 'fixed',
                     steps=steps, ig_batch_size=ig_batch_size, perturbations=perturbations,
-                    baseline='zero', occlusion_window=[1, 1, 1], padding='excluded from metrics',
+                    baseline='zero', occlusion_window=OCCLUSION_WINDOW, padding='excluded from metrics',
                     std_ddof=1, undefined_metrics='blank in CSV; excluded with counts',
                     summary_unit='sample/seed pairs within each layer and method',
                     seed_means_summary_unit='per-seed sample means within each layer and method',
                     save_attributions=save_attributions, provenance=provenance,
                     torch_version=str(torch.__version__))
     settings.update(metric_settings=METRIC_SETTINGS, skimage_version=skimage.__version__)
-    import captum
     settings['captum_version'] = captum.__version__
     (output_dir / 'settings.json').write_text(json.dumps(settings, indent=2))
     summary = MetricSummary()
@@ -125,13 +166,9 @@ def run_independent_randomization(model, samples, output_dir, *, layers=LAYERS,
     device = next(model.parameters()).device
     # Do not change the supplied model's train/eval state or its gradients.
     reference = copy.deepcopy(model).eval()
-    fields = ['sample_id', 'tensor_file', 'index_in_file', 'source_shard', 'source_index',
-              'split', 'label', 'num_atoms', 'layer', 'seed', 'method', 'target',
-              'trained_prediction', 'randomized_prediction', 'trained_target_logit',
-              'randomized_target_logit', 'ig_abs_delta', *METRICS]
     count = 0
     with (output_dir / 'metrics.csv').open('w', newline='') as handle:
-        writer = csv.DictWriter(handle, fieldnames=fields)
+        writer = csv.DictWriter(handle, fieldnames=METRIC_FIELDS)
         writer.writeheader()
         for sample_id, sample in enumerate(samples):
             x = sample['images'].to(device)
@@ -163,7 +200,7 @@ def run_independent_randomization(model, samples, output_dir, *, layers=LAYERS,
                         metrics = similarity_metrics(original[method], changed[method], n)
                         summary.add(layer, method, metrics)
                         per_seed[seed].add(layer, method, metrics)
-                        row = {key: sample.get(key) for key in fields[:8]}
+                        row = {key: sample.get(key) for key in SAMPLE_FIELDS}
                         row.update(sample_id=sample_id, layer=layer, seed=seed, method=method,
                                    target=fixed_target, trained_prediction=predicted,
                                    randomized_prediction=int(changed_logits.argmax(1).item()),

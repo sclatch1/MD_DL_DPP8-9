@@ -119,3 +119,81 @@ This project provides a Docker image for reproducible environments with PyTorch 
 - The `setup_script.sh` can help automate environment setup.
 
 - Example usage: `cat example_usage.txt`
+
+### Independent SCNN layer sanity checks
+
+See the [function and configuration guide](docs/sanity_checks_functions.md) for
+an explanation of every sanity-check function and where to change defaults.
+
+Run directly from the terminal over every image in every training shard/batch
+file; no notebook or PDB manifest is needed:
+
+```bash
+python -m src.cli.sanity_check_layers \
+  --image-dir /path/to/saved/images \
+  --checkpoint /path/to/SCNN/checkpoint.pth \
+  --output-dir /path/to/new/sanity_run \
+  --split train --seeds 42 43 44 --device cuda
+```
+
+Each layer (`conv1`, `conv2`, `fc1`, `fc2`, `fc3`) is independently reinitialized
+from a fresh trained-model copy, including weights and bias, for each seed.
+All three methods (Integrated Gradients, Saliency, Occlusion) explain the same
+original target class throughout. There is no retraining or cumulative reset.
+Use a trusted **SCNN** checkpoint; the existing `run_saliency.sh` points to DCNN
+and is not the launcher for this experiment.
+
+Similarity metrics follow [Adebayo et al., section 2.2 and appendix B](https://arxiv.org/html/1810.03292v3):
+
+| CSV metric | Comparison |
+| --- | --- |
+| `spearman_signed` | Rank correlation of signed valid coordinate attributions |
+| `spearman_absolute` | Rank correlation of absolute valid coordinate attributions |
+| `ssim` | Structural similarity of signed spatial maps, window size 5 |
+| `hog_pearson` | Pearson correlation of HOG descriptors, 16x16-pixel cells |
+
+Install the updated dependencies on GPULab before using the same command:
+
+```bash
+python -m pip install -r requirements-interpretability.txt
+```
+
+Spearman flattens all three valid coordinate channels, using average ranks for
+ties; it does not first sum their magnitudes. For the spatial metrics, we sum
+signed channels and divide each map by its maximum absolute valid value to keep
+values within [-1, 1]. SSIM uses data_range=2 and a uniform 5x5 window. HOG uses
+9 orientations, 16x16 cells, 3x3-cell blocks and L2-Hys normalization, without
+square-root transformation. Every setting and the scikit-image version are saved.
+
+This adapts the paper's metric families to the MD encoding, rather than exactly
+reproducing its ImageNet experiment: rankings exclude padding; SSIM averages
+only complete valid windows; HOG retains only complete valid blocks whose
+gradient support excludes padding. Incomplete bottom/right HOG cells are dropped.
+If no eligible window/block exists, its metric is undefined. Constant vectors
+make rank/HOG correlation undefined; SSIM can still be defined for constant maps.
+SSIM/HOG measure structure in the encoded atom-order grid, not 3D molecular
+geometry. The paper used those metrics for natural ImageNet images. No map
+resizing, absolute-value conversion for spatial metrics, or PNG quantization occurs.
+
+Outputs:
+
+- `metrics.csv`: one comparison per sample, layer, seed, and method, with source
+  file/row identifiers and prediction diagnostics.
+- `summary.csv`: metric mean and sample standard deviation over sample/seed pairs,
+  grouped by layer and method.
+- `per_seed_summary.csv`: mean and sample standard deviation across samples,
+  separately for each seed, layer, and method.
+- `seed_means_summary.csv`: mean and sample standard deviation across per-seed
+  sample means, showing variation across random initializations.
+- `settings.json` and `COMPLETED.json`: configuration and successful completion.
+
+Undefined similarities are blank and counted separately; SD uses `ddof=1` and
+is blank below two valid observations. These SDs are descriptive, not standard
+errors; MD frames may be correlated. High similarity indicates limited
+sensitivity to the randomized layer, without a universal pass/fail threshold.
+
+Use `--layers conv1 fc3` to select layers or `--save-attributions` to retain raw
+maps (potentially large). There is no dataset sample limit. With the defaults,
+each image requires 16 sets of three attributions: one trained reference and
+15 randomized models. Coordinate-wise occlusion is expensive. Always use a new
+output directory; a failed run retains partial metrics without a completion marker.

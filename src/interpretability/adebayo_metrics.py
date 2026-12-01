@@ -12,6 +12,20 @@ import numpy as np
 from scipy.ndimage import binary_erosion
 from scipy.stats import rankdata
 
+# Optional spatial dependencies are imported here, before configuration/functions.
+# Keep rank metrics importable when scikit-image is missing; the runner checks
+# spatial_dependencies() before starting expensive attribution calculations.
+try:
+    import skimage
+    from skimage.feature import hog
+    from skimage.metrics import structural_similarity
+except ImportError as exc:
+    skimage = hog = structural_similarity = None
+    _SKIMAGE_IMPORT_ERROR = exc
+else:
+    _SKIMAGE_IMPORT_ERROR = None
+
+# Metric configuration. The runner records these settings in settings.json.
 METRICS = ('spearman_signed', 'spearman_absolute', 'ssim', 'hog_pearson')
 SSIM_WINDOW = 5
 HOG_CELL = 16
@@ -32,18 +46,23 @@ METRIC_SETTINGS = dict(
 
 
 def spatial_dependencies():
-    """Fail before expensive attributions if GPULab lacks the extra dependency."""
-    try:
-        import skimage
-        from skimage.feature import hog
-        from skimage.metrics import structural_similarity
-    except ImportError as exc:
+    """Return the imported skimage module, HOG function and SSIM function.
+
+    Raise an actionable ImportError if their top-level import failed. The runner
+    calls this before computing any attributions; no packages are installed here.
+    """
+    if _SKIMAGE_IMPORT_ERROR is not None:
         raise ImportError('Adebayo SSIM/HOG metrics require scikit-image. Run: '
-                          'python -m pip install -r requirements-interpretability.txt') from exc
+                          'python -m pip install -r requirements-interpretability.txt') from _SKIMAGE_IMPORT_ERROR
     return skimage, hog, structural_similarity
 
 
 def _pearson(a, b):
+    """Return Pearson correlation for two matching arrays, flattened to vectors.
+
+    Center both vectors and compare their direction. A constant vector or fewer
+    than two entries makes correlation undefined, so return NaN in those cases.
+    """
     a, b = np.asarray(a).ravel(), np.asarray(b).ravel()
     if a.size < 2 or np.ptp(a) == 0 or np.ptp(b) == 0:
         return float('nan')
@@ -52,16 +71,32 @@ def _pearson(a, b):
 
 
 def _spearman(a, b):
+    """Rank both arrays, then return Pearson correlation between their ranks.
+
+    Equal values receive their average rank. Taking absolute values before this
+    call produces the absolute-value variant; otherwise signs are preserved.
+    """
     return _pearson(rankdata(a, method='average'), rankdata(b, method='average'))
 
 
 def _spatial_map(channels, mask):
+    """Convert [3, H, W] attributions and a valid-atom mask to a signed 2D map.
+
+    Sum channels, zero padding, then divide by the largest absolute valid value.
+    The result lies within [-1, 1]; an all-zero map stays zero.
+    """
     values = np.where(mask, channels.sum(axis=0), 0.)
     scale = np.max(np.abs(values[mask]))
     return values / scale if scale else values
 
 
 def _spatial_metrics(a, b, mask):
+    """Return (SSIM, HOG Pearson) for normalized signed maps and a shared mask.
+
+    Average SSIM only where the complete window contains valid atoms. Compare
+    HOG descriptors only for blocks whose cells and gradient neighbors are valid.
+    Return NaN for a metric when too little valid spatial support remains.
+    """
     _, hog, structural_similarity = spatial_dependencies()
     ssim = hog_pearson = float('nan')
     if min(mask.shape) >= SSIM_WINDOW:
@@ -93,6 +128,9 @@ def _spatial_metrics(a, b, mask):
 def similarity_metrics(original, randomized, num_atoms):
     """Signed/absolute Spearman, signed-map SSIM and Pearson of signed-map HOG.
 
+    Inputs are matching PyTorch attribution tensors [1, 3, H, W]; num_atoms
+    identifies the valid prefix of flattened spatial positions. Return a dict
+    with the four names in METRICS and Python float scores. Inputs are unchanged.
     Constant Spearman/HOG inputs yield NaN. SSIM remains defined for constant
     maps if a complete valid window exists (identical constant maps score 1).
     """
