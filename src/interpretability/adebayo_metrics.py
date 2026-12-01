@@ -1,0 +1,113 @@
+"""The four similarity measures in Adebayo et al. (NeurIPS 2018), section 2.2.
+
+Source: https://arxiv.org/html/1810.03292v3 (section 2.2 and appendix B).
+The paper specifies SSIM window=5 and HOG pixels_per_cell=(16,16).
+Our MD adaptation excludes padding and explicitly defines channel reduction:
+Spearman uses all valid signed/absolute coordinate entries; spatial metrics use
+the signed channel sum, scaled by its maximum absolute valid value. Spatial
+windows/blocks touching padding are discarded. No resizing or PNG conversion.
+These are the paper's metric families, not a reproduction of ImageNet results.
+"""
+import numpy as np
+from scipy.ndimage import binary_erosion
+from scipy.stats import rankdata
+
+METRICS = ('spearman_signed', 'spearman_absolute', 'ssim', 'hog_pearson')
+SSIM_WINDOW = 5
+HOG_CELL = 16
+HOG_BLOCK = 3
+METRIC_SETTINGS = dict(
+    reference='https://arxiv.org/html/1810.03292v3',
+    metrics=METRICS,
+    spearman_input='all valid coordinate entries; average ranks for ties',
+    spatial_input='signed channel sum, independently divided by max absolute valid value',
+    ssim=dict(win_size=SSIM_WINDOW, data_range=2.0, gaussian_weights=False,
+              use_sample_covariance=True, K1=0.01, K2=0.03),
+    hog=dict(orientations=9, pixels_per_cell=[HOG_CELL, HOG_CELL],
+             cells_per_block=[HOG_BLOCK, HOG_BLOCK], block_norm='L2-Hys',
+             transform_sqrt=False),
+    padding='Spearman: valid entries; SSIM: fully valid windows; HOG: fully valid blocks including gradient support',
+    undefined='constant rank/descriptor vectors or insufficient spatial support; blank with counts',
+)
+
+
+def spatial_dependencies():
+    """Fail before expensive attributions if GPULab lacks the extra dependency."""
+    try:
+        import skimage
+        from skimage.feature import hog
+        from skimage.metrics import structural_similarity
+    except ImportError as exc:
+        raise ImportError('Adebayo SSIM/HOG metrics require scikit-image. Run: '
+                          'python -m pip install -r requirements-interpretability.txt') from exc
+    return skimage, hog, structural_similarity
+
+
+def _pearson(a, b):
+    a, b = np.asarray(a).ravel(), np.asarray(b).ravel()
+    if a.size < 2 or np.ptp(a) == 0 or np.ptp(b) == 0:
+        return float('nan')
+    a, b = a - a.mean(), b - b.mean()
+    return float(np.clip(np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b)), -1, 1))
+
+
+def _spearman(a, b):
+    return _pearson(rankdata(a, method='average'), rankdata(b, method='average'))
+
+
+def _spatial_map(channels, mask):
+    values = np.where(mask, channels.sum(axis=0), 0.)
+    scale = np.max(np.abs(values[mask]))
+    return values / scale if scale else values
+
+
+def _spatial_metrics(a, b, mask):
+    _, hog, structural_similarity = spatial_dependencies()
+    ssim = hog_pearson = float('nan')
+    if min(mask.shape) >= SSIM_WINDOW:
+        valid_windows = binary_erosion(mask, structure=np.ones((SSIM_WINDOW, SSIM_WINDOW)),
+                                       border_value=0)
+        if valid_windows.any():
+            _, similarity_map = structural_similarity(
+                a, b, full=True, **METRIC_SETTINGS['ssim'])
+            ssim = float(similarity_map[valid_windows].mean())
+
+    # HOG discards incomplete cells at the bottom/right, as skimage normally does.
+    cell_rows, cell_cols = np.array(mask.shape) // HOG_CELL
+    if min(cell_rows, cell_cols) >= HOG_BLOCK:
+        # A pixel's HOG gradient accesses its immediate horizontal/vertical neighbors.
+        cross = np.array([[0, 1, 0], [1, 1, 1], [0, 1, 0]], dtype=bool)
+        valid_gradients = binary_erosion(mask, structure=cross, border_value=1)
+        valid_cells = valid_gradients[:cell_rows * HOG_CELL, :cell_cols * HOG_CELL].reshape(
+            cell_rows, HOG_CELL, cell_cols, HOG_CELL).all(axis=(1, 3))
+        valid_blocks = np.lib.stride_tricks.sliding_window_view(
+            valid_cells, (HOG_BLOCK, HOG_BLOCK)).all(axis=(-1, -2))
+        if valid_blocks.any():
+            kwargs = dict(METRIC_SETTINGS['hog'], feature_vector=False, channel_axis=None)
+            # Boolean indexing keeps entire matched descriptors for valid blocks.
+            ha, hb = hog(a, **kwargs)[valid_blocks], hog(b, **kwargs)[valid_blocks]
+            hog_pearson = _pearson(ha, hb)
+    return ssim, hog_pearson
+
+
+def similarity_metrics(original, randomized, num_atoms):
+    """Signed/absolute Spearman, signed-map SSIM and Pearson of signed-map HOG.
+
+    Constant Spearman/HOG inputs yield NaN. SSIM remains defined for constant
+    maps if a complete valid window exists (identical constant maps score 1).
+    """
+    if original.shape != randomized.shape or original.ndim != 4 or original.shape[:2] != (1, 3):
+        raise ValueError('Expected matching attribution tensors shaped [1, 3, H, W]')
+    height, width = original.shape[2:]
+    if not 0 < num_atoms <= height * width:
+        raise ValueError('Invalid num_atoms')
+    a = original.detach().cpu().double().numpy()[0]
+    b = randomized.detach().cpu().double().numpy()[0]
+    mask = (np.arange(height * width) < num_atoms).reshape(height, width)
+    av, bv = a[:, mask].ravel(), b[:, mask].ravel()
+    if not np.isfinite(av).all() or not np.isfinite(bv).all():
+        raise ValueError('Valid attributions must be finite')
+    ssim, hog_pearson = _spatial_metrics(_spatial_map(a, mask), _spatial_map(b, mask), mask)
+    return dict(spearman_signed=_spearman(av, bv),
+                spearman_absolute=_spearman(np.abs(av), np.abs(bv)),
+                ssim=ssim, hog_pearson=hog_pearson)

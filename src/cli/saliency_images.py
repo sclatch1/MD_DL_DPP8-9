@@ -74,14 +74,14 @@ def load_images(directory, split='train'):
         raise ValueError(f'No {split} images found in {directory}')
 
 
-def run_methods(model, x, target, steps, perturbations):
+def run_methods(model, x, target, steps, perturbations, ig_batch_size=1):
     """Explain the same predicted-class logit with all three methods."""
     interpreter = CaptumInterpreter(model)
     results = {}
     print('  Integrated Gradients', flush=True)
     ig = interpreter.integrated_gradients(
         x.detach().clone().requires_grad_(True), target=target,
-        baselines=torch.zeros_like(x), n_steps=steps, internal_batch_size=1,
+        baselines=torch.zeros_like(x), n_steps=steps, internal_batch_size=ig_batch_size,
     )
     results['integrated_gradients'] = ig.attributions.detach().cpu()
     results['ig_convergence_delta'] = ig.convergence_delta.detach().cpu()
