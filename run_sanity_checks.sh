@@ -17,8 +17,6 @@ if [[ ! -f "$checkpoint_path" ]]; then
   exit 1
 fi
 
-# Install missing attribution/metric dependencies in the job's Python environment.
-python3 -m pip install -r "$project_dir/requirements-interpretability.txt"
 
 # All five layers, all three methods, and seeds 42/43/44 are the Python defaults.
 exec python3 -u -m src.cli.sanity_check_layers \
