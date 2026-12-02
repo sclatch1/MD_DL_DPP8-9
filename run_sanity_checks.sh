@@ -14,7 +14,6 @@ source "$project_dir/setup_script.sh"
 
 if [[ ! -f "$checkpoint_path" ]]; then
   echo "SCNN checkpoint not found: $checkpoint_path" >&2
-  echo "Set checkpoint_path at the top of run_sanity_checks.sh." >&2
   exit 1
 fi
 
