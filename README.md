@@ -125,6 +125,19 @@ This project provides a Docker image for reproducible environments with PyTorch 
 See the [function and configuration guide](docs/sanity_checks_functions.md) for
 an explanation of every sanity-check function and where to change defaults.
 
+For GPULab's job **Command** field, use the Bash launcher:
+
+```bash
+bash /project_antwerp/MD_DL_DPP8-9/run_sanity_checks.sh "output/sanity_training1"
+```
+
+The launcher sources `setup_script.sh`, installs missing interpretability
+dependencies, and runs all five layers with the default seeds. Set
+`checkpoint_path` at the top of `run_sanity_checks.sh` to your trained SCNN;
+it currently selects `SCNN/sam_thesis_model/current_best_model_epoch_35.pth`
+under `output/models`. Relative output paths
+are resolved from the repository root. Use a new output directory.
+
 Run directly from the terminal over every image in every training shard/batch
 file; no notebook or PDB manifest is needed:
 
