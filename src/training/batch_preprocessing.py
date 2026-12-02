@@ -97,7 +97,8 @@ def _rodrigues_rotation_matrix(vector, random_vector, device):
         device=device,
     )
     kmat_sq = kmat @ kmat
-    return torch.eye(3, dtype=vector.dtype, device=device) + kmat + kmat_sq * ((1.0 - c) / (s * s + 1e-12))
+    # K uses a unit axis: Rodrigues' coefficients are sin(theta), 1-cos(theta).
+    return torch.eye(3, dtype=vector.dtype, device=device) + s * kmat + (1.0 - c) * kmat_sq
 
 
 def _scramble_in_place(coords, num_atoms, diameter=140.0, seed=None):
@@ -147,8 +148,8 @@ def _scramble_in_place(coords, num_atoms, diameter=140.0, seed=None):
             kmat[:, 2, 1] = axis[:, 0]
             kmat_sq = torch.bmm(kmat, kmat)
             eye = torch.eye(3, dtype=coords.dtype, device=device).unsqueeze(0).expand(batch_size, -1, -1)
-            factor = ((1.0 - c) / (s * s + 1e-12)).unsqueeze(1).unsqueeze(2)
-            rotation = eye + kmat + kmat_sq * factor
+            # K uses normalized axes, so do not divide by sin(theta) squared.
+            rotation = eye + s[:, None, None] * kmat + (1.0 - c)[:, None, None] * kmat_sq
             rotation = torch.where(valid_rotation.view(-1, 1, 1), rotation, eye)
 
             # Rotate only the real atoms; padded positions stay untouched.
