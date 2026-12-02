@@ -11,7 +11,7 @@ if __name__ == "__main__":
             "input_size": 168,
             "dropout_rate": 0.5
         },
-        batch_size=256,
+        batch_size=2048,
         time_limit=24 * 5 * 60,  # 24 hours
         max_nr_epochs=100,
         dataset_size=1.0,  # Use the full dataset
