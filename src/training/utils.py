@@ -18,11 +18,17 @@ from src.utils.resolvers import (
 from src.infrastructure.logger import get_logger
 logging = get_logger() 
 def save_model(model, model_folder, model_name):
-    """Serialize a complete PyTorch model under ``model_folder``."""
+    """Save trained weights under model_folder without pickling the model class.
+
+    Training setup saves the adjacent training_config.json used to reconstruct
+    the architecture. Unwrap torch.compile so parameter keys remain portable.
+    This is an inference checkpoint; optimizer state is not included.
+    """
     os.makedirs(model_folder, exist_ok=True)
     model_path = os.path.join(model_folder, f"{model_name}.pth")
-    torch.save(model, model_path)
-    logging.info(f"Saved full model to {model_path}")
+    model = getattr(model, '_orig_mod', model)
+    torch.save(model.state_dict(), model_path)
+    logging.info(f"Saved model state_dict to {model_path}")
     return model_path
 
 

@@ -33,24 +33,19 @@ PREVIEW_COLORMAP = 'inferno'
 
 
 def load_model(checkpoint, device):
-    """Return a trusted checkpoint's model on device, with dropout disabled.
+    """Rebuild the model from adjacent training_config.json and load its weights.
 
-    Accept a full saved module or a state dictionary. The latter requires an
-    adjacent training_config.json to reconstruct the architecture. Unwrap a
-    compiled module when needed. Full-module loading uses pickle: trust the file.
+    Accept a state dictionary or a dictionary containing a state_dict entry.
+    Full-model pickle checkpoints are not supported.
     """
-    # The current trainer saves full modules. Loading these uses Python pickle;
-    # only use checkpoints you created or otherwise trust.
-    raw = torch.load(checkpoint, map_location='cpu', weights_only=False)
-    if isinstance(raw, torch.nn.Module):
-        model = getattr(raw, '_orig_mod', raw)
-    else:
-        config = _load_config_from_artifacts(None, str(checkpoint))
-        if config is None:
-            raise ValueError('State dictionaries require adjacent training_config.json')
-        model = _resolve_model_class(_extract_class_name(config.model_class))(**config.model_args)
-        state = raw.get('state_dict', raw) if isinstance(raw, dict) else raw
-        _load_weights(model, state)
+    config = _load_config_from_artifacts(None, str(checkpoint))
+    if config is None:
+        raise ValueError('State dictionaries require adjacent training_config.json')
+    model = _resolve_model_class(_extract_class_name(config.model_class))(**config.model_args)
+    raw = torch.load(checkpoint, map_location='cpu', weights_only=True)
+    if not isinstance(raw, dict):
+        raise TypeError('Expected a state-dictionary checkpoint')
+    _load_weights(model, raw.get('state_dict', raw))
     return model.to(device).eval()
 
 
