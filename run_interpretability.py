@@ -45,8 +45,6 @@ def main():
     parser.add_argument('--perturbations', type=int, default=DEFAULT_PERTURBATIONS)
     parser.add_argument('--device', default='cuda' if torch.cuda.is_available() else 'cpu')
     args = parser.parse_args()
-    if args.limit < 0:
-        parser.error('--limit must be nonnegative')
     checkpoint = args.checkpoint or latest_checkpoint(root / 'output/models' / args.model.upper())
     model = load_model(checkpoint, args.device)
     if type(model).__name__.lower() != args.model:
