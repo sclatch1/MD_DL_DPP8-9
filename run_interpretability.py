@@ -8,6 +8,7 @@ import argparse
 import json
 import re
 from datetime import datetime
+from itertools import islice
 from pathlib import Path
 
 import torch
@@ -33,6 +34,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--model', choices=('scnn', 'dcnn'), required=True)
     parser.add_argument('--splits', nargs='+', choices=SUPPORTED_SPLITS, default=['train'])
+    parser.add_argument('--limit', type=int, default=3, help='First N frames per split (default: 3; 0: all)')
     parser.add_argument('--image-dir', type=Path, default=root / 'dataset/images')
     parser.add_argument('--checkpoint', type=Path, help='Default: latest run for the selected model')
     parser.add_argument('--output-dir', type=Path, help='Must be new; default: timestamped output directory')
@@ -43,6 +45,8 @@ def main():
     parser.add_argument('--perturbations', type=int, default=DEFAULT_PERTURBATIONS)
     parser.add_argument('--device', default='cuda' if torch.cuda.is_available() else 'cpu')
     args = parser.parse_args()
+    if args.limit < 0:
+        parser.error('--limit must be nonnegative')
     checkpoint = args.checkpoint or latest_checkpoint(root / 'output/models' / args.model.upper())
     model = load_model(checkpoint, args.device)
     if type(model).__name__.lower() != args.model:
@@ -54,13 +58,14 @@ def main():
     torch.manual_seed(42)
     for split in dict.fromkeys(args.splits):
         print(f'{split}: saliency maps → layer checks → metric summaries', flush=True)
+        samples = islice(load_images(args.image_dir, split), args.limit or None)
         run_independent_randomization(
-            model, load_images(args.image_dir, split), output / split / 'sanity_checks',
+            model, samples, output / split / 'sanity_checks',
             layers=layers, seeds=args.seeds, steps=args.steps,
             ig_batch_size=args.ig_batch_size, perturbations=args.perturbations,
             saliency_output_dir=output / split / 'saliency',
             provenance=dict(model=args.model, checkpoint=str(checkpoint.resolve()),
-                            image_dir=str(args.image_dir.resolve()), split=split),
+                            image_dir=str(args.image_dir.resolve()), split=split, limit=args.limit),
         )
     (output / 'COMPLETED.json').write_text(json.dumps(dict(splits=args.splits)))
     print(f'Completed pipeline: {output}', flush=True)
