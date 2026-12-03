@@ -15,4 +15,4 @@ if [ ! -f "$checkpoint_path" ]; then
 fi
 
 echo "Testing checkpoint: $checkpoint_path"
-python3 -m src.cli.test_model --checkpoint "$checkpoint_path" --splits external test
+python3 -m src.cli.test_model --checkpoint "$checkpoint_path" --splits external
