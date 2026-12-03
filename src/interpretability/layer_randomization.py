@@ -1,7 +1,7 @@
-"""Independent SCNN layer randomization against trained-model attributions.
+"""Independent SCNN/DCNN layer randomization against trained-model attributions.
 
-Each (layer, seed) resets only that layer's weights AND bias using PyTorch's
-reset_parameters. All other parameters remain trained. No retraining occurs.
+Each (layer, seed) resets only that layer using its architecture's initialization.
+All other parameters remain trained. No retraining occurs.
 """
 import copy
 import csv
@@ -10,11 +10,11 @@ import json
 import math
 from pathlib import Path
 
-import captum
 import torch
 
-from src.cli.saliency_images import run_methods
+from src.cli.saliency_images import run_methods, save_pngs
 from src.models.SCNN import SCNN
+from src.models.DCNN import DCNN
 from src.interpretability.adebayo_metrics import (
     METRICS, METRIC_SETTINGS, similarity_metrics, spatial_dependencies,
 )
@@ -33,26 +33,25 @@ METRIC_FIELDS = (*SAMPLE_FIELDS, 'layer', 'seed', 'method', 'target',
                  'randomized_target_logit', 'ig_abs_delta', *METRICS)
 
 
-def validate_layers(model, layers):
-    """Check that model is an SCNN and layers are distinct supported layer names.
+def supported_layers(model):
+    """Randomize individual weight layers; retain DCNN BatchNorm statistics."""
+    if isinstance(model, SCNN):
+        return LAYERS
+    if isinstance(model, DCNN):
+        return tuple(name for name, module in model.named_modules()
+                     if isinstance(module, (torch.nn.Conv2d, torch.nn.Linear)))
+    raise ValueError('Independent layer checks require an SCNN or DCNN checkpoint')
 
-    Return None on success; raise ValueError for another architecture, an empty
-    selection, duplicate names or names outside LAYERS. Nothing is modified.
-    """
-    if not isinstance(model, SCNN):
-        raise ValueError('Independent layer checks require an SCNN checkpoint')
-    if not layers or len(set(layers)) != len(layers) or set(layers) - set(LAYERS):
-        raise ValueError(f'Choose distinct SCNN layers from {LAYERS}')
+
+def validate_layers(model, layers):
+    """Reject empty, duplicate, or unsupported weight-layer selections."""
+    available = supported_layers(model)
+    if not layers or len(set(layers)) != len(layers) or set(layers) - set(available):
+        raise ValueError(f'Choose distinct layers from {available}')
 
 
 def randomize_layer(model, layer, seed):
-    """Return a fresh eval-mode copy; preserve the trained model and caller RNG.
-
-    model is the trained SCNN, layer is one name in LAYERS, and seed identifies
-    a repeat. Only that layer's weights and bias change; other layers stay trained.
-    Reset on CPU so a seed identifies the same weights on CPU and CUDA. Mix the
-    layer name into the seed to use separate deterministic streams per layer.
-    """
+    """Reset one layer on a fresh model copy using a reproducible CPU seed."""
     validate_layers(model, (layer,))
     device = next(model.parameters()).device
     randomized = copy.deepcopy(model).cpu()
@@ -61,7 +60,16 @@ def randomize_layer(model, layer, seed):
     ) % (2**63)
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(reset_seed)
-        randomized.get_submodule(layer).reset_parameters()
+        module = randomized.get_submodule(layer)
+        if isinstance(model, DCNN) and isinstance(module, torch.nn.Conv2d):
+            # Match DCNN.__init__: convolutions use Kaiming normal (no bias).
+            torch.nn.init.kaiming_normal_(module.weight)
+        else:
+            module.reset_parameters()
+            if isinstance(model, DCNN) and isinstance(module, torch.nn.Linear):
+                # DCNN retains default linear weights but explicitly zeros bias.
+                if module.bias is not None:
+                    torch.nn.init.zeros_(module.bias)
     return randomized.to(device).eval()
 
 
@@ -69,15 +77,11 @@ class MetricSummary:
     """Online mean and sample SD (ddof=1), retaining undefined-value counts."""
 
     def __init__(self):
-        """Create empty per-layer, per-method, per-metric running statistics."""
+        """Initialize streaming metric accumulators."""
         self.groups = {}
 
     def add(self, layer, method, metrics):
-        """Add a name-to-score dictionary to the selected layer/method groups.
-
-        Update mean and squared deviations online (Welford's algorithm), without
-        retaining every score. Nonfinite values affect only the undefined count.
-        """
+        """Update online mean/variance; count nonfinite scores separately."""
         for metric, value in metrics.items():
             key = (layer, method, metric)
             state = self.groups.setdefault(key, dict(total=0, count=0, mean=0., m2=0.))
@@ -90,11 +94,7 @@ class MetricSummary:
             state['m2'] += delta * (value - state['mean'])
 
     def rows(self):
-        """Return CSV-ready dictionaries of means, sample SDs and valid counts.
-
-        Mean is None with no valid observations; SD is None below two. CSV writes
-        these as blank fields. Reading rows does not reset the running statistics.
-        """
+        """Return mean, sample SD (ddof=1), and counts; undefined values are blank."""
         rows = []
         for (layer, method, metric), state in self.groups.items():
             n = state['count']
@@ -107,10 +107,7 @@ class MetricSummary:
 
 
 def _write_csv(path, rows):
-    """Write a nonempty list of dictionaries to a Path, including a header.
-
-    Use the first row's keys as columns. This replaces that file's contents.
-    """
+    """Write summary dictionaries as CSV."""
     with path.open('w', newline='') as handle:
         writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
         writer.writeheader()
@@ -122,21 +119,13 @@ def run_independent_randomization(model, samples, output_dir, *, layers=LAYERS,
                                  ig_batch_size=DEFAULT_IG_BATCH_SIZE,
                                  perturbations=DEFAULT_PERTURBATIONS, target=DEFAULT_TARGET,
                                  save_attributions=DEFAULT_SAVE_ATTRIBUTIONS,
-                                 provenance=None):
-    """Stream saved-image samples (the dictionaries yielded by load_images).
+                                 provenance=None, saliency_output_dir=None):
+    """Compute each trained map once, then compare independent layer resets.
 
-    Supply a trained SCNN, a sample iterator, and a new output directory. layers
-    and seeds select the experiments; steps, ig_batch_size and perturbations
-    control Captum work. target=None uses each trained prediction. Optional raw
-    maps are saved when save_attributions=True; provenance is recorded metadata.
-
-    Fix each sample's target to the trained prediction (or explicit target).
-    Compute its trained reference once, then evaluate every (layer, seed).
-    summary.csv pools sample/seed pairs. seed_means_summary.csv first averages
-    samples per seed, then reports mean/SD across seeds. Neither SD is a standard
-    error or evidence of independent MD frames. Raw maps are optional for storage.
-    Return the pooled summary rows and write individual metrics, all summaries,
-    settings and a completion marker. Leave partial files if a run fails.
+    summary.csv pools sample/seed pairs. per_seed_summary.csv averages samples
+    per seed; seed_means_summary.csv reports mean/SD across those seed means.
+    SD is descriptive: correlated MD frames are not independent observations.
+    Optionally save reference maps/previews and randomized raw maps.
     """
     layers, seeds = tuple(layers), tuple(seeds)
     validate_layers(model, layers)
@@ -144,23 +133,20 @@ def run_independent_randomization(model, samples, output_dir, *, layers=LAYERS,
         raise ValueError('Provide distinct nonnegative integer seeds')
     if min(steps, ig_batch_size, perturbations) < 1:
         raise ValueError('steps, ig_batch_size and perturbations must be positive')
-    skimage, _, _ = spatial_dependencies()
+    spatial_dependencies()
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=False)
-    settings = dict(mode='independent', layers=layers, seeds=seeds, methods=METHODS,
-                    initialization='CPU reset_parameters (weights and bias)',
-                    seed_derivation='SHA256(layer:seed), first 8 bytes little endian mod 2**63',
-                    target=target, target_policy='trained_prediction' if target is None else 'fixed',
-                    steps=steps, ig_batch_size=ig_batch_size, perturbations=perturbations,
-                    baseline='zero', occlusion_window=OCCLUSION_WINDOW, padding='excluded from metrics',
-                    std_ddof=1, undefined_metrics='blank in CSV; excluded with counts',
-                    summary_unit='sample/seed pairs within each layer and method',
-                    seed_means_summary_unit='per-seed sample means within each layer and method',
-                    save_attributions=save_attributions, provenance=provenance,
-                    torch_version=str(torch.__version__))
-    settings.update(metric_settings=METRIC_SETTINGS, skimage_version=skimage.__version__)
-    settings['captum_version'] = captum.__version__
+    settings = dict(layers=layers, seeds=seeds, methods=METHODS,
+                    target=target, steps=steps, ig_batch_size=ig_batch_size,
+                    perturbations=perturbations, baseline='zero',
+                    initialization=('DCNN: Kaiming normal convolutions, default linear weights, zero bias'
+                                    if isinstance(model, DCNN) else 'SCNN: reset_parameters'),
+                    batchnorm='unchanged', metric_settings=METRIC_SETTINGS,
+                    std_ddof=1, provenance=provenance)
     (output_dir / 'settings.json').write_text(json.dumps(settings, indent=2))
+    if saliency_output_dir is not None:
+        saliency_output_dir = Path(saliency_output_dir)
+        saliency_output_dir.mkdir(parents=True, exist_ok=False)
     summary = MetricSummary()
     per_seed = {seed: MetricSummary() for seed in seeds}
     device = next(model.parameters()).device
@@ -173,8 +159,6 @@ def run_independent_randomization(model, samples, output_dir, *, layers=LAYERS,
         for sample_id, sample in enumerate(samples):
             x = sample['images'].to(device)
             n = sample['num_atoms']
-            if x.ndim != 4 or x.shape[:2] != (1, 3) or not 0 < n <= x.shape[2] * x.shape[3]:
-                raise ValueError('Each sample needs one [1, 3, H, W] image and a valid num_atoms')
             with torch.no_grad():
                 logits = reference(x)
             predicted = int(logits.argmax(1).item())
@@ -183,6 +167,10 @@ def run_independent_randomization(model, samples, output_dir, *, layers=LAYERS,
                 raise ValueError('Target is outside the model class range')
             print(f'Sample {sample_id}: trained reference, target={fixed_target}', flush=True)
             original = run_methods(reference, x, fixed_target, steps, perturbations, ig_batch_size)
+            if saliency_output_dir is not None:
+                torch.save(dict(sample, target=fixed_target, logits=logits.cpu(), results=original),
+                           saliency_output_dir / f'sample_{sample_id:08d}.pt')
+                save_pngs(sample, original, saliency_output_dir / 'png' / f'sample_{sample_id:08d}')
             if save_attributions:
                 sample_dir = output_dir / f'sample_{sample_id:08d}'
                 sample_dir.mkdir()

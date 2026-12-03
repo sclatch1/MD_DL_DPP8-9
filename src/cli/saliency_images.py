@@ -12,10 +12,10 @@ from PIL import Image
 from matplotlib import colormaps
 from safetensors import safe_open
 
-from src.interpretability.interpretability_utils import CaptumInterpreter
+from captum.attr import IntegratedGradients, Saliency, Occlusion
 from src.interpretability.sanity_config import (
     DEFAULT_IG_BATCH_SIZE, DEFAULT_IG_STEPS, DEFAULT_PERTURBATIONS, DEFAULT_SPLIT,
-    METHODS, OCCLUSION_PATCH_SIZE, OCCLUSION_SHIFT_SIZE, OCCLUSION_WINDOW,
+    METHODS, OCCLUSION_SHIFT_SIZE, OCCLUSION_WINDOW,
     SALIENCY_ABS_VALUES,
 )
 
@@ -33,11 +33,7 @@ PREVIEW_COLORMAP = 'inferno'
 
 
 def load_model(checkpoint, device):
-    """Rebuild the model from adjacent training_config.json and load its weights.
-
-    Accept a state dictionary or a dictionary containing a state_dict entry.
-    Full-model pickle checkpoints are not supported.
-    """
+    """Rebuild a trusted state-dict checkpoint using its adjacent training config."""
     config = _load_config_from_artifacts(None, str(checkpoint))
     if config is None:
         raise ValueError('State dictionaries require adjacent training_config.json')
@@ -50,13 +46,7 @@ def load_model(checkpoint, device):
 
 
 def load_images(directory, split=DEFAULT_SPLIT):
-    """Yield every saved image in the selected split, ordered by file and row.
-
-    Read image safetensors under directory and validate shapes, range and padding.
-    Each yielded dict contains one CPU image [1, 3, 168, 168], its label, atom
-    count and source file/row metadata. There is no sample limit or preprocessing.
-    Raise an error for invalid data or a split with no matching images.
-    """
+    """Stream saved image tensors with labels, valid-atom counts, and source metadata."""
     directory = Path(directory)
     if not directory.is_dir():
         raise FileNotFoundError(f'Image directory does not exist: {directory}')
@@ -95,37 +85,27 @@ def load_images(directory, split=DEFAULT_SPLIT):
 
 
 def run_methods(model, x, target, steps, perturbations, ig_batch_size=DEFAULT_IG_BATCH_SIZE):
-    """Return all three attribution maps and IG's convergence delta on CPU.
-
-    Explain the supplied target logit of model for input x using zero references.
-    steps controls IG integration points; ig_batch_size and perturbations control
-    the number of IG/occlusion inputs evaluated together. Preserve attribution
-    signs and validate map shapes/finite values. x is not modified.
-    """
-    interpreter = CaptumInterpreter(model)
-    results = {}
+    """Compute signed attributions for one fixed target; return raw CPU tensors."""
+    model.eval()
     print('  Integrated Gradients', flush=True)
-    ig = interpreter.integrated_gradients(
-        x.detach().clone().requires_grad_(True), target=target,
-        baselines=torch.zeros_like(x), n_steps=steps, internal_batch_size=ig_batch_size,
+    ig, delta = IntegratedGradients(model).attribute(
+        x.detach(), target=target, baselines=torch.zeros_like(x),
+        n_steps=steps, internal_batch_size=ig_batch_size, return_convergence_delta=True,
     )
-    results['integrated_gradients'] = ig.attributions.detach().cpu()
-    results['ig_convergence_delta'] = ig.convergence_delta.detach().cpu()
-
     print('  Saliency', flush=True)
-    saliency = interpreter.saliency(
-        x.detach().clone().requires_grad_(True), target=target, abs_values=SALIENCY_ABS_VALUES,
-    )
-    results['saliency'] = saliency.attributions.detach().cpu()
-
-    print('  Occlusion (one coordinate channel at a time; this can be slow)', flush=True)
+    saliency = Saliency(model).attribute(x.detach().requires_grad_(True),
+                                       target=target, abs=SALIENCY_ABS_VALUES)
+    print('  Occlusion', flush=True)
     with torch.no_grad():
-        occlusion = interpreter.occlusion(
-            x.detach().clone(), target=target, patch_size=OCCLUSION_PATCH_SIZE,
-            shift_size=OCCLUSION_SHIFT_SIZE,
+        occlusion = Occlusion(model).attribute(
+            x.detach(), target=target, baselines=0,
+            sliding_window_shapes=OCCLUSION_WINDOW,
+            strides=(1, OCCLUSION_SHIFT_SIZE, OCCLUSION_SHIFT_SIZE),
             perturbations_per_eval=perturbations,
         )
-    results['occlusion'] = occlusion.attributions.detach().cpu()
+    results = dict(integrated_gradients=ig.detach().cpu(),
+                   ig_convergence_delta=delta.detach().cpu(),
+                   saliency=saliency.detach().cpu(), occlusion=occlusion.detach().cpu())
     for name in METHODS:
         if results[name].shape != x.shape or not torch.isfinite(results[name]).all():
             raise ValueError(f'{name}: invalid attribution output')
@@ -133,12 +113,7 @@ def run_methods(model, x, target, steps, perturbations, ig_batch_size=DEFAULT_IG
 
 
 def save_pngs(sample, results, directory):
-    """Write input.png and three attribution previews to a new directory.
-
-    Read the sample dict and run_methods results. For display only, sum absolute
-    channels per atom, hide padding and scale each map by its own maximum. Save
-    those maxima in display_settings.json. Metrics use raw tensors, not PNGs.
-    """
+    """Save previews using absolute channel sums; hide padding and scale each map separately."""
     directory.mkdir(parents=True, exist_ok=False)
     pixels = (sample['images'][0].detach().cpu().permute(1, 2, 0)
               .clamp(0, 1).mul(255).round().to(torch.uint8).numpy())
@@ -161,11 +136,7 @@ def save_pngs(sample, results, directory):
 
 
 def main():
-    """Run trained-model attribution from CLI options for every selected image.
-
-    Save each image's raw results to .pt and display previews to PNG. This entry
-    point does not randomize layers; use sanity_check_layers for that experiment.
-    """
+    """Generate raw attributions and PNG previews for every image in one split."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--image-dir', type=Path, required=True)
     parser.add_argument('--checkpoint', type=Path, required=True, help='Trusted model checkpoint')
