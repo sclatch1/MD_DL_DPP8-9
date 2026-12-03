@@ -14,6 +14,7 @@ import torch
 
 from src.cli.saliency_images import run_methods, save_pngs, save_comparisons
 from src.models.SCNN import SCNN
+from src.interpretability.plot_sanity import plot_sanity
 from src.models.DCNN import DCNN
 from src.interpretability.adebayo_metrics import (
     METRICS, METRIC_SETTINGS, similarity_metrics, spatial_dependencies,
@@ -223,6 +224,7 @@ def run_independent_randomization(model, samples, output_dir, *, layers=LAYERS,
                              {row['metric']: row['mean'] if row['mean'] is not None else float('nan')})
     _write_csv(output_dir / 'per_seed_summary.csv', seed_rows)
     _write_csv(output_dir / 'seed_means_summary.csv', seed_summary.rows())
+    plot_sanity(output_dir / 'seed_means_summary.csv')
     (output_dir / 'COMPLETED.json').write_text(json.dumps(dict(samples=count,
         randomized_models_per_sample=len(layers) * len(seeds),
         metric_rows=count * len(layers) * len(seeds) * len(METHODS))))
