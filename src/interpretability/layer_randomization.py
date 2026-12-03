@@ -17,7 +17,7 @@ from src.models.SCNN import SCNN
 from src.interpretability.plot_sanity import plot_sanity
 from src.models.DCNN import DCNN
 from src.interpretability.adebayo_metrics import (
-    METRICS, METRIC_SETTINGS, similarity_metrics, spatial_dependencies,
+    METRICS, METRIC_SETTINGS, similarity_metrics
 )
 from src.interpretability.sanity_config import (
     DEFAULT_IG_BATCH_SIZE, DEFAULT_IG_STEPS, DEFAULT_PERTURBATIONS,
