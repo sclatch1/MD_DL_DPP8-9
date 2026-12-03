@@ -12,24 +12,17 @@ import numpy as np
 from scipy.ndimage import binary_erosion
 from scipy.stats import rankdata
 
-# Optional spatial dependencies are imported here, before configuration/functions.
-# Keep rank metrics importable when scikit-image is missing; the runner checks
-# spatial_dependencies() before starting expensive attribution calculations.
-try:
-    import skimage
-    from skimage.feature import hog
-    from skimage.metrics import structural_similarity
-except ImportError as exc:
-    skimage = hog = structural_similarity = None
-    _SKIMAGE_IMPORT_ERROR = exc
-else:
-    _SKIMAGE_IMPORT_ERROR = None
+
+
+from skimage.feature import hog
+from skimage.metrics import structural_similarity
+
 
 # Metric configuration. The runner records these settings in settings.json.
 METRICS = ('spearman_signed', 'spearman_absolute', 'ssim', 'hog_pearson')
 SSIM_WINDOW = 5
-HOG_CELL = 16
-HOG_BLOCK = 3
+HOG_CELL = 8
+HOG_BLOCK = 2
 METRIC_SETTINGS = dict(
     reference='https://arxiv.org/html/1810.03292v3',
     metrics=METRICS,
@@ -43,18 +36,6 @@ METRIC_SETTINGS = dict(
     padding='Spearman: valid entries; SSIM: fully valid windows; HOG: fully valid blocks including gradient support',
     undefined='constant rank/descriptor vectors or insufficient spatial support; blank with counts',
 )
-
-
-def spatial_dependencies():
-    """Return the imported skimage module, HOG function and SSIM function.
-
-    Raise an actionable ImportError if their top-level import failed. The runner
-    calls this before computing any attributions; no packages are installed here.
-    """
-    if _SKIMAGE_IMPORT_ERROR is not None:
-        raise ImportError('Adebayo SSIM/HOG metrics require scikit-image. Run: '
-                          'python -m pip install -r requirements-interpretability.txt') from _SKIMAGE_IMPORT_ERROR
-    return skimage, hog, structural_similarity
 
 
 def _pearson(a, b):
@@ -97,7 +78,6 @@ def _spatial_metrics(a, b, mask):
     HOG descriptors only for blocks whose cells and gradient neighbors are valid.
     Return NaN for a metric when too little valid spatial support remains.
     """
-    _, hog, structural_similarity = spatial_dependencies()
     ssim = hog_pearson = float('nan')
     if min(mask.shape) >= SSIM_WINDOW:
         valid_windows = binary_erosion(mask, structure=np.ones((SSIM_WINDOW, SSIM_WINDOW)),

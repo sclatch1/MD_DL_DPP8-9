@@ -130,11 +130,7 @@ def run_independent_randomization(model, samples, output_dir, *, layers=LAYERS,
     """
     layers, seeds = tuple(layers), tuple(seeds)
     validate_layers(model, layers)
-    if not seeds or len(set(seeds)) != len(seeds) or any(type(s) is not int or s < 0 for s in seeds):
-        raise ValueError('Provide distinct nonnegative integer seeds')
-    if min(steps, ig_batch_size, perturbations) < 1:
-        raise ValueError('steps, ig_batch_size and perturbations must be positive')
-    spatial_dependencies()
+
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=False)
     settings = dict(layers=layers, seeds=seeds, methods=METHODS,
