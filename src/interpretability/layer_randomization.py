@@ -12,7 +12,7 @@ from pathlib import Path
 
 import torch
 
-from src.cli.saliency_images import run_methods, save_pngs
+from src.cli.saliency_images import run_methods, save_pngs, save_comparisons
 from src.models.SCNN import SCNN
 from src.models.DCNN import DCNN
 from src.interpretability.adebayo_metrics import (
@@ -170,7 +170,8 @@ def run_independent_randomization(model, samples, output_dir, *, layers=LAYERS,
             if saliency_output_dir is not None:
                 torch.save(dict(sample, target=fixed_target, logits=logits.cpu(), results=original),
                            saliency_output_dir / f'sample_{sample_id:08d}.pt')
-                save_pngs(sample, original, saliency_output_dir / 'png' / f'sample_{sample_id:08d}')
+                previews = saliency_output_dir / 'png' / f'sample_{sample_id:08d}'
+                save_pngs(sample, original, previews)
             if save_attributions:
                 sample_dir = output_dir / f'sample_{sample_id:08d}'
                 sample_dir.mkdir()
@@ -184,6 +185,8 @@ def run_independent_randomization(model, samples, output_dir, *, layers=LAYERS,
                         changed_logits = randomized_model(x)
                     changed = run_methods(randomized_model, x, fixed_target, steps,
                                           perturbations, ig_batch_size)
+                    if saliency_output_dir is not None:
+                        save_pngs(sample, changed, previews / f'seed_{seed}' / layer, save_input=False)
                     for method in METHODS:
                         metrics = similarity_metrics(original[method], changed[method], n)
                         summary.add(layer, method, metrics)
@@ -204,6 +207,9 @@ def run_independent_randomization(model, samples, output_dir, *, layers=LAYERS,
                                         logits=changed_logits.cpu(), results=changed),
                                    sample_dir / f'{layer}_seed_{seed}.pt')
                     del randomized_model, changed
+            if saliency_output_dir is not None:
+                for seed in seeds:
+                    save_comparisons(previews, layers, seed)
             count += 1
     if not count:
         raise ValueError('No samples; run is incomplete')

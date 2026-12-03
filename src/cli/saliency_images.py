@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 
 import torch
-from PIL import Image
+from PIL import Image, ImageDraw
 from matplotlib import colormaps
 from safetensors import safe_open
 
@@ -112,12 +112,13 @@ def run_methods(model, x, target, steps, perturbations, ig_batch_size=DEFAULT_IG
     return results
 
 
-def save_pngs(sample, results, directory):
+def save_pngs(sample, results, directory, *, save_input=True):
     """Save previews using absolute channel sums; hide padding and scale each map separately."""
     directory.mkdir(parents=True, exist_ok=False)
-    pixels = (sample['images'][0].detach().cpu().permute(1, 2, 0)
-              .clamp(0, 1).mul(255).round().to(torch.uint8).numpy())
-    Image.fromarray(pixels).save(directory / 'input.png')
+    if save_input:
+        pixels = (sample['images'][0].detach().cpu().permute(1, 2, 0)
+                  .clamp(0, 1).mul(255).round().to(torch.uint8).numpy())
+        Image.fromarray(pixels).save(directory / 'input.png')
     scales = {}
     for method in METHODS:
         # Channel magnitude per atom. Exclude padding from display and scaling.
@@ -133,6 +134,26 @@ def save_pngs(sample, results, directory):
         score='sum of absolute channel attributions', normalization='per-map maximum',
         maxima=scales, padding='black', colormap=PREVIEW_COLORMAP,
     ), indent=2))
+
+
+def save_comparisons(directory, layers, seed):
+    """Repeat the input and trained reference on each page of five independent resets."""
+    for method in METHODS:
+        for start in range(0, len(layers), 5):
+            panels = [('Input', directory / 'input.png'), ('Trained', directory / f'{method}.png')]
+            for layer in layers[start:start + 5]:
+                panels.append((layer, directory / f'seed_{seed}' / layer / f'{method}.png'))
+            sheet = Image.new('RGB', (240 * len(panels), 310), 'white')
+            draw = ImageDraw.Draw(sheet)
+            draw.text((8, 6), f'{method} | seed {seed} | one layer randomized at a time', fill='black')
+            for i, (label, path) in enumerate(panels):
+                x = 240 * i + 8
+                draw.text((x, 32), label, fill='black')
+                with Image.open(path) as image:
+                    sheet.paste(image.resize((224, 224)), (x, 54))
+            draw.text((8, 286), 'Each map is scaled to its own maximum.', fill='black')
+            page = start // 5 + 1
+            sheet.save(directory / f'{method}_seed_{seed}_page_{page}.png')
 
 
 def main():
