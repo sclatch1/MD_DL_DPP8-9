@@ -29,7 +29,7 @@ def plot_sanity(csv_path):
                 ax.errorbar(x, means, yerr=errors, marker='o', capsize=4,
                             label=method.replace('_', ' ').title())
             ax.set_xticks(range(len(names)), names, rotation=65 if max(map(len, names)) > 10 else 0)
-            ax.set_xlabel('Independently randomized layer')
+            ax.set_xlabel('Original reference / independently randomized layer')
             ax.set_ylabel('Mean similarity ± 1 SD across seeds')
             ax.set_title(metric.replace('_', ' ').upper())
             ax.axhline(0, color='gray', linewidth=0.8)

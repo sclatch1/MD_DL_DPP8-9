@@ -143,7 +143,8 @@ def run_independent_randomization(model, samples, output_dir, *, layers=LAYERS,
                     initialization=('DCNN: Kaiming normal convolutions, default linear weights, zero bias'
                                     if isinstance(model, DCNN) else 'SCNN: reset_parameters'),
                     batchnorm='unchanged', metric_settings=METRIC_SETTINGS,
-                    std_ddof=1, provenance=provenance)
+                    std_ddof=1, provenance=provenance,
+                    original_reference='Self-comparison repeated per seed; no randomization')
     (output_dir / 'settings.json').write_text(json.dumps(settings, indent=2))
     if saliency_output_dir is not None:
         saliency_output_dir = Path(saliency_output_dir)
@@ -178,16 +179,21 @@ def run_independent_randomization(model, samples, output_dir, *, layers=LAYERS,
                 sample_dir.mkdir()
                 torch.save(dict(sample, target=fixed_target, logits=logits.cpu(), results=original),
                            sample_dir / 'trained.pt')
-            for layer in layers:
+            for layer in ('original', *layers):
                 for seed in seeds:
-                    print(f'Sample {sample_id}: randomizing {layer}, seed={seed}', flush=True)
-                    randomized_model = randomize_layer(reference, layer, seed)
-                    with torch.no_grad():
-                        changed_logits = randomized_model(x)
-                    changed = run_methods(randomized_model, x, fixed_target, steps,
-                                          perturbations, ig_batch_size)
-                    if saliency_output_dir is not None:
-                        save_pngs(sample, changed, previews / f'seed_{seed}' / layer, save_input=False)
+                    if layer == 'original':
+                        # Use actual metric calculations, not hardcoded perfect scores.
+                        randomized_model = None
+                        changed_logits, changed = logits, original
+                    else:
+                        print(f'Sample {sample_id}: randomizing {layer}, seed={seed}', flush=True)
+                        randomized_model = randomize_layer(reference, layer, seed)
+                        with torch.no_grad():
+                            changed_logits = randomized_model(x)
+                        changed = run_methods(randomized_model, x, fixed_target, steps,
+                                              perturbations, ig_batch_size)
+                        if saliency_output_dir is not None:
+                            save_pngs(sample, changed, previews / f'seed_{seed}' / layer, save_input=False)
                     for method in METHODS:
                         metrics = similarity_metrics(original[method], changed[method], n)
                         summary.add(layer, method, metrics)
@@ -203,7 +209,7 @@ def run_independent_randomization(model, samples, output_dir, *, layers=LAYERS,
                                    **{k: v if math.isfinite(v) else None for k, v in metrics.items()})
                         writer.writerow(row)
                     handle.flush()
-                    if save_attributions:
+                    if save_attributions and layer != 'original':
                         torch.save(dict(layer=layer, seed=seed, target=fixed_target,
                                         logits=changed_logits.cpu(), results=changed),
                                    sample_dir / f'{layer}_seed_{seed}.pt')
@@ -227,5 +233,5 @@ def run_independent_randomization(model, samples, output_dir, *, layers=LAYERS,
     plot_sanity(output_dir / 'seed_means_summary.csv')
     (output_dir / 'COMPLETED.json').write_text(json.dumps(dict(samples=count,
         randomized_models_per_sample=len(layers) * len(seeds),
-        metric_rows=count * len(layers) * len(seeds) * len(METHODS))))
+        metric_rows=count * (len(layers) + 1) * len(seeds) * len(METHODS))))
     return rows
