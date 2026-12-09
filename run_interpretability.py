@@ -1,8 +1,9 @@
 """Saliency maps, independent layer checks, and mean/std summaries in one run.
 
 Example: python3 run_interpretability.py --model scnn --splits train val test
-DCNN defaults to all individual convolution and linear layers (BatchNorm stays trained).
-Use --layers to select fewer layers, for example --layers features.0 classifier.
+DCNN resets the stem, both convolutions in the first and earlier middle layers,
+the final conv1 per block, and each transition convolution independently.
+Use --layers to override the selection, for example --layers features.0 classifier.
 """
 import argparse
 import json
@@ -14,7 +15,7 @@ from pathlib import Path
 import torch
 
 from src.cli.saliency_images import load_images, load_model, SUPPORTED_SPLITS
-from src.interpretability.layer_randomization import supported_layers, run_independent_randomization
+from src.interpretability.layer_randomization import default_layers, run_independent_randomization
 from src.interpretability.sanity_config import DEFAULT_SEEDS, DEFAULT_IG_STEPS, DEFAULT_IG_BATCH_SIZE, DEFAULT_PERTURBATIONS
 
 
@@ -38,7 +39,9 @@ def main():
     parser.add_argument('--image-dir', type=Path, default=root / 'dataset/images')
     parser.add_argument('--checkpoint', type=Path, help='Default: latest run for the selected model')
     parser.add_argument('--output-dir', type=Path, help='Must be new; default: timestamped output directory')
-    parser.add_argument('--layers', nargs='+', help='Default: all supported weight layers')
+    parser.add_argument('--layers', nargs='+', help='Explicit layer names override the model defaults')
+    parser.add_argument('--dcnn-last-conv', choices=('conv1', 'conv2'), default='conv1',
+                        help='Final convolution selected per dense block (default conv1)')
     parser.add_argument('--seeds', nargs='+', type=int, default=DEFAULT_SEEDS)
     parser.add_argument('--steps', type=int, default=DEFAULT_IG_STEPS)
     parser.add_argument('--ig-batch-size', type=int, default=DEFAULT_IG_BATCH_SIZE)
@@ -49,7 +52,7 @@ def main():
     model = load_model(checkpoint, args.device)
     if type(model).__name__.lower() != args.model:
         parser.error('Checkpoint architecture does not match --model')
-    layers = args.layers or supported_layers(model)
+    layers = args.layers or default_layers(model, args.dcnn_last_conv)
     output = args.output_dir or root / 'output/interpretability' / f'{args.model}_{datetime.now():%Y%m%d-%H%M%S}'
     output.mkdir(parents=True, exist_ok=False)
     print(f'Checkpoint: {checkpoint}\nOutput: {output}\nLayers: {len(layers)}', flush=True)
@@ -57,6 +60,10 @@ def main():
     for split in dict.fromkeys(args.splits):
         print(f'{split}: saliency maps → layer checks → metric summaries', flush=True)
         samples = islice(load_images(args.image_dir, split), args.limit or None)
+        
+        print(f" number of sample found {len(samples)} in {split}")
+        print(f" starting independent randomization of layers for model {model}")
+
         run_independent_randomization(
             model, samples, output / split / 'sanity_checks',
             layers=layers, seeds=args.seeds, steps=args.steps,

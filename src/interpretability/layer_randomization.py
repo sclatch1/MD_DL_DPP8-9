@@ -44,6 +44,26 @@ def supported_layers(model):
     raise ValueError('Independent layer checks require an SCNN or DCNN checkpoint')
 
 
+def default_layers(model, last_conv='conv1'):
+    """Select independent resets in forward order, using the earlier middle layer."""
+    if isinstance(model, SCNN):
+        return LAYERS
+    if not isinstance(model, DCNN) or last_conv not in ('conv1', 'conv2'):
+        raise ValueError('Expected a DCNN and last_conv equal to conv1 or conv2')
+    names = ['features.0']
+    for name, block in model.features.named_children():
+        prefix = f'features.{name}'
+        if name.startswith('denseblock'):
+            last = len(block.layers) - 1
+            for index in (0, last // 2):
+                for conv in ('conv1', 'conv2'):
+                    names.append(f'{prefix}.layers.{index}.{conv}')
+            names.append(f'{prefix}.layers.{last}.{last_conv}')
+        elif name.startswith('transition'):
+            names.append(f'{prefix}.conv')
+    return tuple(dict.fromkeys(names))
+
+
 def validate_layers(model, layers):
     """Reject empty, duplicate, or unsupported weight-layer selections."""
     available = supported_layers(model)
@@ -115,7 +135,7 @@ def _write_csv(path, rows):
         writer.writerows(rows)
 
 
-def run_independent_randomization(model, samples, output_dir, *, layers=LAYERS,
+def run_independent_randomization(model, samples, output_dir, *, layers=None,
                                  seeds=DEFAULT_SEEDS, steps=DEFAULT_IG_STEPS,
                                  ig_batch_size=DEFAULT_IG_BATCH_SIZE,
                                  perturbations=DEFAULT_PERTURBATIONS, target=DEFAULT_TARGET,
@@ -128,6 +148,8 @@ def run_independent_randomization(model, samples, output_dir, *, layers=LAYERS,
     SD is descriptive: correlated MD frames are not independent observations.
     Optionally save reference maps/previews and randomized raw maps.
     """
+    if layers is None:
+        layers = default_layers(model)
     layers, seeds = tuple(layers), tuple(seeds)
     validate_layers(model, layers)
 

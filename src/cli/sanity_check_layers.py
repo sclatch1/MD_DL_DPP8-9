@@ -6,7 +6,7 @@ import torch
 from itertools import chain
 
 from src.cli.saliency_images import load_images, load_model
-from src.interpretability.layer_randomization import supported_layers, run_independent_randomization
+from src.interpretability.layer_randomization import default_layers, run_independent_randomization
 from src.interpretability.sanity_config import (
     DEFAULT_IG_BATCH_SIZE, DEFAULT_IG_STEPS, DEFAULT_PERTURBATIONS,
     DEFAULT_SAVE_ATTRIBUTIONS, DEFAULT_SEEDS, DEFAULT_SPLIT, DEFAULT_TARGET,
@@ -24,7 +24,9 @@ def main():
     parser.add_argument('--checkpoint', type=Path, required=True, help='Trusted SCNN or DCNN checkpoint')
     parser.add_argument('--output-dir', type=Path, required=True, help='New directory for this run')
     parser.add_argument('--split', default=DEFAULT_SPLIT)
-    parser.add_argument('--layers', nargs='+', help='Default: all supported weight layers')
+    parser.add_argument('--layers', nargs='+', help='Explicit layer names override the model defaults')
+    parser.add_argument('--dcnn-last-conv', choices=('conv1', 'conv2'), default='conv1',
+                        help='Final convolution selected per dense block (default conv1)')
     parser.add_argument('--seeds', nargs='+', type=int, default=DEFAULT_SEEDS)
     parser.add_argument('--device', default=DEFAULT_DEVICE)
     parser.add_argument('--steps', type=int, default=DEFAULT_IG_STEPS)
@@ -38,7 +40,7 @@ def main():
     run_independent_randomization(
         model, chain.from_iterable(load_images(args.image_dir, split)
                                    for split in dict.fromkeys(args.split.split())), args.output_dir,
-        layers=args.layers or supported_layers(model), seeds=args.seeds, steps=args.steps,
+        layers=args.layers or default_layers(model, args.dcnn_last_conv), seeds=args.seeds, steps=args.steps,
         ig_batch_size=args.ig_batch_size, perturbations=args.perturbations,
         target=args.target, save_attributions=args.save_attributions,
         provenance=dict(checkpoint=str(args.checkpoint.resolve()),
