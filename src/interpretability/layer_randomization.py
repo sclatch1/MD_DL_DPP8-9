@@ -55,7 +55,7 @@ def default_layers(model):
         prefix = f'features.{name}'
         if name.startswith('denseblock'):
             last = len(block.layers) - 1
-            for index in (0, last // 2):
+            for index in range(0, 2, last):
                 for conv in ('conv1', 'conv2'):
                     names.append(f'{prefix}.layers.{index}.{conv}')
             names.append(f'{prefix}.layers.{last}.conv1')
