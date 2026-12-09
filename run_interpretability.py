@@ -40,8 +40,6 @@ def main():
     parser.add_argument('--checkpoint', type=Path, help='Default: latest run for the selected model')
     parser.add_argument('--output-dir', type=Path, help='Must be new; default: timestamped output directory')
     parser.add_argument('--layers', nargs='+', help='Explicit layer names override the model defaults')
-    parser.add_argument('--dcnn-last-conv', choices=('conv1', 'conv2'), default='conv1',
-                        help='Final convolution selected per dense block (default conv1)')
     parser.add_argument('--seeds', nargs='+', type=int, default=DEFAULT_SEEDS)
     parser.add_argument('--steps', type=int, default=DEFAULT_IG_STEPS)
     parser.add_argument('--ig-batch-size', type=int, default=DEFAULT_IG_BATCH_SIZE)
@@ -52,7 +50,7 @@ def main():
     model = load_model(checkpoint, args.device)
     if type(model).__name__.lower() != args.model:
         parser.error('Checkpoint architecture does not match --model')
-    layers = args.layers or default_layers(model, args.dcnn_last_conv)
+    layers = args.layers or default_layers(model)
     output = args.output_dir or root / 'output/interpretability' / f'{args.model}_{datetime.now():%Y%m%d-%H%M%S}'
     output.mkdir(parents=True, exist_ok=False)
     print(f'Checkpoint: {checkpoint}\nOutput: {output}\nLayers: {len(layers)}', flush=True)

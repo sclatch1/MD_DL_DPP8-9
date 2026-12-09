@@ -44,12 +44,12 @@ def supported_layers(model):
     raise ValueError('Independent layer checks require an SCNN or DCNN checkpoint')
 
 
-def default_layers(model, last_conv='conv1'):
+def default_layers(model):
     """Select independent resets in forward order, using the earlier middle layer."""
     if isinstance(model, SCNN):
         return LAYERS
-    if not isinstance(model, DCNN) or last_conv not in ('conv1', 'conv2'):
-        raise ValueError('Expected a DCNN and last_conv equal to conv1 or conv2')
+    if not isinstance(model, DCNN):
+        raise ValueError('Expected an SCNN or DCNN')
     names = ['features.0']
     for name, block in model.features.named_children():
         prefix = f'features.{name}'
@@ -58,7 +58,7 @@ def default_layers(model, last_conv='conv1'):
             for index in (0, last // 2):
                 for conv in ('conv1', 'conv2'):
                     names.append(f'{prefix}.layers.{index}.{conv}')
-            names.append(f'{prefix}.layers.{last}.{last_conv}')
+            names.append(f'{prefix}.layers.{last}.conv1')
         elif name.startswith('transition'):
             names.append(f'{prefix}.conv')
     return tuple(dict.fromkeys(names))
