@@ -58,8 +58,6 @@ def main():
     for split in dict.fromkeys(args.splits):
         print(f'{split}: saliency maps → layer checks → metric summaries', flush=True)
         samples = islice(load_images(args.image_dir, split), args.limit or None)
-        
-        print(f" number of sample found {len(samples)} in {split}")
         print(f" starting independent randomization of layers for model {model}")
 
         run_independent_randomization(
