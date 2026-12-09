@@ -50,7 +50,7 @@ def main():
                     end = min(start + args.batch_size, count)
                     batch = {key: f.get_slice(key)[start:end] for key in keys}
                     images, labels = prepare_model_batch(
-                        batch, device="cpu", scramble=False
+                        batch, device="cpu", scramble=True
                     )
                     target = destination / f"batch_{start:07d}_{end:07d}.safetensors"
                     temporary = target.with_suffix(".part")
@@ -60,7 +60,7 @@ def main():
                         str(temporary),
                         metadata={"source_shard": str(path.relative_to(source)),
                                   "start": str(start), "end_exclusive": str(end),
-                                  "scramble": "false"},
+                                  "scramble": "true"},
                     )
                     temporary.replace(target)
                     total += len(images)
