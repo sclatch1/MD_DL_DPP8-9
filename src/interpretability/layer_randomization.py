@@ -3,35 +3,155 @@
 Each (layer, seed) resets only that layer using its architecture's initialization.
 All other parameters remain trained. No retraining occurs.
 """
+
 import copy
-import csv
 import hashlib
 import json
 import math
+from dataclasses import dataclass
 from pathlib import Path
 
 import torch
+from captum.attr import IntegratedGradients, Occlusion, Saliency
+from matplotlib import colormaps
+from PIL import Image, ImageDraw
+from safetensors import safe_open
 
-from src.cli.saliency_images import run_methods, save_pngs, save_comparisons
-from src.models.SCNN import SCNN
-from src.interpretability.plot_sanity import plot_sanity
-from src.models.DCNN import DCNN
 from src.interpretability.adebayo_metrics import (
-    METRICS, METRIC_SETTINGS, similarity_metrics
+    METRICS as METRICS,
+)
+from src.interpretability.adebayo_metrics import (
+    similarity_metrics,
 )
 from src.interpretability.sanity_config import (
-    DEFAULT_IG_BATCH_SIZE, DEFAULT_IG_STEPS, DEFAULT_PERTURBATIONS,
-    DEFAULT_SAVE_ATTRIBUTIONS, DEFAULT_SEEDS, DEFAULT_TARGET,
-    LAYERS, METHODS, OCCLUSION_WINDOW,
+    DEFAULT_IG_BATCH_SIZE,
+    DEFAULT_IG_STEPS,
+    DEFAULT_PERTURBATIONS,
+    DEFAULT_SPLIT,
+    LAYERS,
+    METHODS,
+    OCCLUSION_SHIFT_SIZE,
+    OCCLUSION_WINDOW,
+    SALIENCY_ABS_VALUES,
+)
+from src.models.DCNN import DCNN
+from src.models.SCNN import SCNN
+from src.utils.resolvers import (
+    _extract_class_name,
+    _load_config_from_artifacts,
+    _load_weights,
+    _resolve_model_class,
 )
 
-# Configuration defaults are imported above from sanity_config.py.
-# Run-specific values are supplied to run_independent_randomization().
-SAMPLE_FIELDS = ('sample_id', 'tensor_file', 'index_in_file', 'source_shard',
-                 'source_index', 'split', 'label', 'num_atoms')
-METRIC_FIELDS = (*SAMPLE_FIELDS, 'layer', 'seed', 'method', 'target',
-                 'trained_prediction', 'randomized_prediction', 'trained_target_logit',
-                 'randomized_target_logit', 'ig_abs_delta', *METRICS)
+# Image and display configuration. Captum defaults are imported above.
+IMAGE_SHAPE = (3, 168, 168)
+MAX_ATOMS = IMAGE_SHAPE[1] * IMAGE_SHAPE[2]
+DEFAULT_DEVICE = 'cuda' if torch.cuda.is_available() else 'cpu'
+DEFAULT_SEED = 42
+SUPPORTED_SPLITS = ('train', 'val', 'test', 'external')
+PREVIEW_COLORMAP = 'inferno'
+
+
+def load_model(checkpoint, device):
+    """Rebuild a trusted state-dict checkpoint using its adjacent training config."""
+    config = _load_config_from_artifacts(None, str(checkpoint))
+    if config is None:
+        raise ValueError('State dictionaries require adjacent training_config.json')
+    model = _resolve_model_class(_extract_class_name(config.model_class))(**config.model_args)
+    raw = torch.load(checkpoint, map_location='cpu', weights_only=True)
+    if not isinstance(raw, dict):
+        raise TypeError('Expected a state-dictionary checkpoint')
+    _load_weights(model, raw.get('state_dict', raw))
+    return model.to(device).eval()
+
+
+def load_images(directory, split=DEFAULT_SPLIT):
+    """Stream saved image tensors with labels, valid-atom counts, and source metadata."""
+    directory = Path(directory)
+    if not directory.is_dir():
+        raise FileNotFoundError(f'Image directory does not exist: {directory}')
+    count = 0
+    for path in sorted(directory.rglob('*.safetensors')):
+        with safe_open(str(path), framework='pt', device='cpu') as f:
+            metadata = f.metadata() or {}
+            source = metadata.get('source_shard', str(path))
+            if not any(p == split or p.startswith(f'{split}_shard_') for p in Path(source).parts):
+                continue
+            if not {'images', 'labels', 'num_atoms'}.issubset(f.keys()):
+                raise ValueError(
+                    f'{path}: expected images, labels, num_atoms; use saved image files'
+                )
+            shape = f.get_slice('images').get_shape()
+            if len(shape) != 4 or tuple(shape[1:]) != IMAGE_SHAPE:
+                raise ValueError(f'{path}: expected [N, 3, 168, 168], got {shape}')
+            for key in ('labels', 'num_atoms'):
+                if f.get_slice(key).get_shape() != [shape[0]]:
+                    raise ValueError(f'{path}: invalid {key} shape')
+            print(f'Reading {shape[0]} image(s) from {path}', flush=True)
+            for i in range(shape[0]):
+                x = f.get_slice('images')[i : i + 1].clone().contiguous()
+                label = int(f.get_slice('labels')[i : i + 1].item())
+                n = int(f.get_slice('num_atoms')[i : i + 1].item())
+                if (
+                    x.dtype != torch.float32
+                    or not torch.isfinite(x).all()
+                    or x.min() < 0
+                    or x.max() > 1
+                ):
+                    raise ValueError(f'{path}: expected finite float32 images in [0, 1]')
+                if not 0 < n <= MAX_ATOMS or torch.count_nonzero(x.flatten(2)[:, :, n:]):
+                    raise ValueError(f'{path}: invalid atom count or padding')
+                count += 1
+                yield dict(
+                    images=x,
+                    label=label,
+                    num_atoms=n,
+                    tensor_file=str(path.resolve()),
+                    index_in_file=i,
+                    split=split,
+                    source_shard=source,
+                    source_index=int(metadata.get('start', '0')) + i,
+                )
+    if count == 0:
+        raise ValueError(f'No {split} images found in {directory}')
+
+
+def run_methods(model, x, target, steps, perturbations, ig_batch_size=DEFAULT_IG_BATCH_SIZE):
+    """Compute signed attributions for one fixed target; return raw CPU tensors."""
+    model.eval()
+    print('  Integrated Gradients', flush=True)
+    ig, delta = IntegratedGradients(model).attribute(
+        x.detach(),
+        target=target,
+        baselines=torch.zeros_like(x),
+        n_steps=steps,
+        internal_batch_size=ig_batch_size,
+        return_convergence_delta=True,
+    )
+    print('  Saliency', flush=True)
+    saliency = Saliency(model).attribute(
+        x.detach().requires_grad_(True), target=target, abs=SALIENCY_ABS_VALUES
+    )
+    print('  Occlusion', flush=True)
+    with torch.no_grad():
+        occlusion = Occlusion(model).attribute(
+            x.detach(),
+            target=target,
+            baselines=0,
+            sliding_window_shapes=OCCLUSION_WINDOW,
+            strides=(1, OCCLUSION_SHIFT_SIZE, OCCLUSION_SHIFT_SIZE),
+            perturbations_per_eval=perturbations,
+        )
+    results = dict(
+        integrated_gradients=ig.detach().cpu(),
+        ig_convergence_delta=delta.detach().cpu(),
+        saliency=saliency.detach().cpu(),
+        occlusion=occlusion.detach().cpu(),
+    )
+    for name in METHODS:
+        if results[name].shape != x.shape or not torch.isfinite(results[name]).all():
+            raise ValueError(f'{name}: invalid attribution output')
+    return results
 
 
 def supported_layers(model):
@@ -39,8 +159,11 @@ def supported_layers(model):
     if isinstance(model, SCNN):
         return LAYERS
     if isinstance(model, DCNN):
-        return tuple(name for name, module in model.named_modules()
-                     if isinstance(module, (torch.nn.Conv2d, torch.nn.Linear)))
+        return tuple(
+            name
+            for name, module in model.named_modules()
+            if isinstance(module, (torch.nn.Conv2d, torch.nn.Linear))
+        )
     raise ValueError('Independent layer checks require an SCNN or DCNN checkpoint')
 
 
@@ -94,6 +217,69 @@ def randomize_layer(model, layer, seed):
     return randomized.to(device).eval()
 
 
+def save_pngs(sample, results, directory, *, save_input=True):
+    """Save previews using absolute channel sums; hide padding and scale each map separately."""
+    directory.mkdir(parents=True, exist_ok=False)
+    if save_input:
+        pixels = (
+            sample['images'][0]
+            .detach()
+            .cpu()
+            .permute(1, 2, 0)
+            .clamp(0, 1)
+            .mul(255)
+            .round()
+            .to(torch.uint8)
+            .numpy()
+        )
+        Image.fromarray(pixels).save(directory / 'input.png')
+    scales = {}
+    for method in METHODS:
+        # Channel magnitude per atom. Exclude padding from display and scaling.
+        scores = results[method][0].detach().cpu().abs().sum(0).clone()
+        scores.flatten()[sample['num_atoms'] :] = 0
+        maximum = float(scores.max())
+        normalized = scores / maximum if maximum > 0 else torch.zeros_like(scores)
+        colors = colormaps[PREVIEW_COLORMAP](normalized.numpy(), bytes=True)[..., :3].copy()
+        colors.reshape(-1, 3)[sample['num_atoms'] :] = 0
+        Image.fromarray(colors).save(directory / f'{method}.png')
+        scales[method] = maximum
+    (directory / 'display_settings.json').write_text(
+        json.dumps(
+            dict(
+                score='sum of absolute channel attributions',
+                normalization='per-map maximum',
+                maxima=scales,
+                padding='black',
+                colormap=PREVIEW_COLORMAP,
+            ),
+            indent=2,
+        )
+    )
+
+
+def save_comparisons(directory, layers, seed):
+    """Repeat the input and trained reference on each page of five independent resets."""
+    for method in METHODS:
+        for start in range(0, len(layers), 5):
+            panels = [('Input', directory / 'input.png'), ('Trained', directory / f'{method}.png')]
+            for layer in layers[start : start + 5]:
+                panels.append((layer, directory / f'seed_{seed}' / layer / f'{method}.png'))
+            sheet = Image.new('RGB', (240 * len(panels), 310), 'white')
+            draw = ImageDraw.Draw(sheet)
+            draw.text(
+                (8, 6), f'{method} | seed {seed} | one layer randomized at a time', fill='black'
+            )
+            for i, (label, path) in enumerate(panels):
+                x = 240 * i + 8
+                draw.text((x, 32), label, fill='black')
+                with Image.open(path) as image:
+                    sheet.paste(image.resize((224, 224)), (x, 54))
+            draw.text((8, 286), 'Each map is scaled to its own maximum.', fill='black')
+            page = start // 5 + 1
+            sheet.save(directory / f'{method}_seed_{seed}_page_{page}.png')
+
+
 class MetricSummary:
     """Online mean and sample SD (ddof=1), retaining undefined-value counts."""
 
@@ -105,7 +291,7 @@ class MetricSummary:
         """Update online mean/variance; count nonfinite scores separately."""
         for metric, value in metrics.items():
             key = (layer, method, metric)
-            state = self.groups.setdefault(key, dict(total=0, count=0, mean=0., m2=0.))
+            state = self.groups.setdefault(key, dict(total=0, count=0, mean=0.0, m2=0.0))
             state['total'] += 1
             if not math.isfinite(value):
                 continue
@@ -119,137 +305,81 @@ class MetricSummary:
         rows = []
         for (layer, method, metric), state in self.groups.items():
             n = state['count']
-            rows.append(dict(layer=layer, method=method, metric=metric,
-                             mean=state['mean'] if n else None,
-                             std=math.sqrt(max(0., state['m2']) / (n - 1)) if n > 1 else None,
-                             n_valid=n, n_undefined=state['total'] - n,
-                             n_total=state['total']))
+            rows.append(
+                dict(
+                    layer=layer,
+                    method=method,
+                    metric=metric,
+                    mean=state['mean'] if n else None,
+                    std=math.sqrt(max(0.0, state['m2']) / (n - 1)) if n > 1 else None,
+                    n_valid=n,
+                    n_undefined=state['total'] - n,
+                    n_total=state['total'],
+                )
+            )
         return rows
 
 
-def _write_csv(path, rows):
-    """Write summary dictionaries as CSV."""
-    with path.open('w', newline='') as handle:
-        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
-        writer.writeheader()
-        writer.writerows(rows)
+@dataclass
+class Explanation:
+    """One prediction and the three attribution maps for a single fixed class."""
+
+    logits: torch.Tensor
+    target: int
+    maps: dict
+
+    @property
+    def prediction(self):
+        return int(self.logits.argmax(1).item())
+
+    @property
+    def target_logit(self):
+        return float(self.logits[0, self.target])
+
+    def payload(self):
+        """Keep the original saved .pt format."""
+        return dict(target=self.target, logits=self.logits, results=self.maps)
 
 
-def run_independent_randomization(model, samples, output_dir, *, layers=None,
-                                 seeds=DEFAULT_SEEDS, steps=DEFAULT_IG_STEPS,
-                                 ig_batch_size=DEFAULT_IG_BATCH_SIZE,
-                                 perturbations=DEFAULT_PERTURBATIONS, target=DEFAULT_TARGET,
-                                 save_attributions=DEFAULT_SAVE_ATTRIBUTIONS,
-                                 provenance=None, saliency_output_dir=None):
-    """Compute each trained map once, then compare independent layer resets.
+def explain(
+    model,
+    x,
+    target=None,
+    *,
+    steps=DEFAULT_IG_STEPS,
+    perturbations=DEFAULT_PERTURBATIONS,
+    ig_batch_size=DEFAULT_IG_BATCH_SIZE,
+):
+    """Use the predicted class for the reference, then pass that target to every reset."""
+    model.eval()
+    with torch.no_grad():
+        logits = model(x).cpu()
+    target = int(logits.argmax(1).item()) if target is None else int(target)
+    if not 0 <= target < logits.shape[1]:
+        raise ValueError('Target is outside the model class range')
+    maps = run_methods(model, x, target, steps, perturbations, ig_batch_size)
+    return Explanation(logits, target, maps)
 
-    summary.csv pools sample/seed pairs. per_seed_summary.csv averages samples
-    per seed; seed_means_summary.csv reports mean/SD across those seed means.
-    SD is descriptive: correlated MD frames are not independent observations.
-    Optionally save reference maps/previews and randomized raw maps.
-    """
-    if layers is None:
-        layers = default_layers(model)
-    layers, seeds = tuple(layers), tuple(seeds)
-    validate_layers(model, layers)
 
-    output_dir = Path(output_dir)
-    output_dir.mkdir(parents=True, exist_ok=False)
-    settings = dict(layers=layers, seeds=seeds, methods=METHODS,
-                    target=target, steps=steps, ig_batch_size=ig_batch_size,
-                    perturbations=perturbations, baseline='zero',
-                    initialization=('DCNN: Kaiming normal convolutions, default linear weights, zero bias'
-                                    if isinstance(model, DCNN) else 'SCNN: reset_parameters'),
-                    batchnorm='unchanged', metric_settings=METRIC_SETTINGS,
-                    std_ddof=1, provenance=provenance,
-                    original_reference='Self-comparison repeated per seed; no randomization')
-    (output_dir / 'settings.json').write_text(json.dumps(settings, indent=2))
-    if saliency_output_dir is not None:
-        saliency_output_dir = Path(saliency_output_dir)
-        saliency_output_dir.mkdir(parents=True, exist_ok=False)
-    summary = MetricSummary()
-    per_seed = {seed: MetricSummary() for seed in seeds}
-    device = next(model.parameters()).device
-    # Do not change the supplied model's train/eval state or its gradients.
-    reference = copy.deepcopy(model).eval()
-    count = 0
-    with (output_dir / 'metrics.csv').open('w', newline='') as handle:
-        writer = csv.DictWriter(handle, fieldnames=METRIC_FIELDS)
-        writer.writeheader()
-        for sample_id, sample in enumerate(samples):
-            x = sample['images'].to(device)
-            n = sample['num_atoms']
-            with torch.no_grad():
-                logits = reference(x)
-            predicted = int(logits.argmax(1).item())
-            fixed_target = predicted if target is None else int(target)
-            if not 0 <= fixed_target < logits.shape[1]:
-                raise ValueError('Target is outside the model class range')
-            print(f'Sample {sample_id}: trained reference, target={fixed_target}', flush=True)
-            original = run_methods(reference, x, fixed_target, steps, perturbations, ig_batch_size)
-            if saliency_output_dir is not None:
-                torch.save(dict(sample, target=fixed_target, logits=logits.cpu(), results=original),
-                           saliency_output_dir / f'sample_{sample_id:08d}.pt')
-                previews = saliency_output_dir / 'png' / f'sample_{sample_id:08d}'
-                save_pngs(sample, original, previews)
-            if save_attributions:
-                sample_dir = output_dir / f'sample_{sample_id:08d}'
-                sample_dir.mkdir()
-                torch.save(dict(sample, target=fixed_target, logits=logits.cpu(), results=original),
-                           sample_dir / 'trained.pt')
-            for layer in ('original', *layers):
-                for seed in seeds:
-                    if layer == 'original':
-                        # Use actual metric calculations, not hardcoded perfect scores.
-                        randomized_model = None
-                        changed_logits, changed = logits, original
-                    else:
-                        print(f'Sample {sample_id}: randomizing {layer}, seed={seed}', flush=True)
-                        randomized_model = randomize_layer(reference, layer, seed)
-                        with torch.no_grad():
-                            changed_logits = randomized_model(x)
-                        changed = run_methods(randomized_model, x, fixed_target, steps,
-                                              perturbations, ig_batch_size)
-                        if saliency_output_dir is not None:
-                            save_pngs(sample, changed, previews / f'seed_{seed}' / layer, save_input=False)
-                    for method in METHODS:
-                        metrics = similarity_metrics(original[method], changed[method], n)
-                        summary.add(layer, method, metrics)
-                        per_seed[seed].add(layer, method, metrics)
-                        row = {key: sample.get(key) for key in SAMPLE_FIELDS}
-                        row.update(sample_id=sample_id, layer=layer, seed=seed, method=method,
-                                   target=fixed_target, trained_prediction=predicted,
-                                   randomized_prediction=int(changed_logits.argmax(1).item()),
-                                   trained_target_logit=float(logits[0, fixed_target]),
-                                   randomized_target_logit=float(changed_logits[0, fixed_target]),
-                                   ig_abs_delta=(float(changed['ig_convergence_delta'].abs().mean())
-                                                 if method == 'integrated_gradients' else None),
-                                   **{k: v if math.isfinite(v) else None for k, v in metrics.items()})
-                        writer.writerow(row)
-                    handle.flush()
-                    if save_attributions and layer != 'original':
-                        torch.save(dict(layer=layer, seed=seed, target=fixed_target,
-                                        logits=changed_logits.cpu(), results=changed),
-                                   sample_dir / f'{layer}_seed_{seed}.pt')
-                    del randomized_model, changed
-            if saliency_output_dir is not None:
-                for seed in seeds:
-                    save_comparisons(previews, layers, seed)
-            count += 1
-    if not count:
-        raise ValueError('No samples; run is incomplete')
-    rows = summary.rows()
-    _write_csv(output_dir / 'summary.csv', rows)
-    seed_rows, seed_summary = [], MetricSummary()
-    for seed, accumulator in per_seed.items():
-        for row in accumulator.rows():
-            seed_rows.append(dict(seed=seed, **row))
-            seed_summary.add(row['layer'], row['method'],
-                             {row['metric']: row['mean'] if row['mean'] is not None else float('nan')})
-    _write_csv(output_dir / 'per_seed_summary.csv', seed_rows)
-    _write_csv(output_dir / 'seed_means_summary.csv', seed_summary.rows())
-    plot_sanity(output_dir / 'seed_means_summary.csv')
-    (output_dir / 'COMPLETED.json').write_text(json.dumps(dict(samples=count,
-        randomized_models_per_sample=len(layers) * len(seeds),
-        metric_rows=count * (len(layers) + 1) * len(seeds) * len(METHODS))))
-    return rows
+def compare_explanations(original, changed, num_atoms):
+    """Compare corresponding raw maps, excluding padded positions."""
+    if original.target != changed.target:
+        raise ValueError('Both explanations must use the same target class')
+    return {
+        method: similarity_metrics(original.maps[method], changed.maps[method], num_atoms)
+        for method in METHODS
+    }
+
+
+def independent_resets(reference, x, original, layers, seeds, **options):
+    """Yield the self-control and independent resets, keeping one changed map set at a time."""
+    for seed in seeds:
+        yield 'original', seed, original
+    for layer in layers:
+        for seed in seeds:
+            print(f'Randomizing {layer}, seed={seed}', flush=True)
+            reset = randomize_layer(reference, layer, seed)
+            changed = explain(reset, x, original.target, **options)
+            del reset
+            yield layer, seed, changed
+            del changed

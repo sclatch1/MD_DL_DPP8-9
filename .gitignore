@@ -284,3 +284,7 @@ output/
 .docenv/bin/undill
 .docenv/share/man/man1/isympy.1
 .docenv/share/man/man1/ttx.1
+
+
+# mac
+.DS_Store

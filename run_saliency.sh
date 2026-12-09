@@ -23,7 +23,7 @@ image_dir="/project_antwerp/MD_DL_DPP8-9/dataset/images"
 split="train"  # Process every image in every training shard/batch file.
 
 
-python3 -m src.cli.saliency_images \
+python3 -m src.cli.generate_saliency_maps \
   --image-dir "$image_dir" \
   --checkpoint "$checkpoint_path" \
   --output-dir "$output_dir" \

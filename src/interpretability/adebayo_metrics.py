@@ -66,6 +66,9 @@ def _spatial_map(channels, mask):
     Sum channels, zero padding, then divide by the largest absolute valid value.
     The result lies within [-1, 1]; an all-zero map stays zero.
     """
+    # Opposite channel contributions can cancel. Scaling each map separately
+    # removes uniform positive rescaling, so spatial scores cannot tell whether
+    # all attribution magnitudes doubled.
     values = np.where(mask, channels.sum(axis=0), 0.)
     scale = np.max(np.abs(values[mask]))
     return values / scale if scale else values
@@ -79,6 +82,11 @@ def _spatial_metrics(a, b, mask):
     Return NaN for a metric when too little valid spatial support remains.
     """
     ssim = hog_pearson = float('nan')
+    # SSIM compares local mean, contrast and structure in matching 5x5 windows.
+    # A score of 1 means perfect agreement in the evaluated windows. Lower
+    # scores indicate local differences and can be negative. Erosion keeps
+    # only centers whose entire window avoids padding, so we average those
+    # local scores instead of using the global score returned by skimage.
     if min(mask.shape) >= SSIM_WINDOW:
         valid_windows = binary_erosion(mask, structure=np.ones((SSIM_WINDOW, SSIM_WINDOW)),
                                        border_value=0)
@@ -87,6 +95,13 @@ def _spatial_metrics(a, b, mask):
                 a, b, full=True, **METRIC_SETTINGS['ssim'])
             ssim = float(similarity_map[valid_windows].mean())
 
+    # Histograms of oriented gradients (HOG) describe edges in the image grid.
+    # Here each 8x8 cell accumulates gradient magnitudes in 9 orientation bins.
+    # Normalizing 2x2 groups of cells reduces sensitivity to local contrast.
+    # Unsigned orientations allow a global sign reversal to preserve edges.
+    # Pearson compares corresponding histogram entries across valid blocks.
+    # Near +1 means similar edge patterns, near 0 means little linear association,
+    # and negative scores indicate an inverse association between bin values.
     # HOG discards incomplete cells at the bottom/right, as skimage normally does.
     cell_rows, cell_cols = np.array(mask.shape) // HOG_CELL
     if min(cell_rows, cell_cols) >= HOG_BLOCK:
@@ -126,6 +141,15 @@ def similarity_metrics(original, randomized, num_atoms):
     if not np.isfinite(av).all() or not np.isfinite(bv).all():
         raise ValueError('Valid attributions must be finite')
     ssim, hog_pearson = _spatial_metrics(_spatial_map(a, mask), _spatial_map(b, mask), mask)
+    # Signed Spearman ranks all valid atom-coordinate values together from
+    # most negative to most positive. +1 means the ranking survived randomization,
+    # 0 means no rank correlation, and -1 means reversed order. Individual
+    # values can cross zero without changing their order.
+    #
+    # Absolute Spearman ranks magnitudes, so strong positive and negative
+    # contributions both rank highly. Take abs BEFORE ranking. For example,
+    # reversing every sign gives signed -1 and absolute +1 when both rankings
+    # vary. The same coordinates still have the strongest attribution.
     return dict(spearman_signed=_spearman(av, bv),
                 spearman_absolute=_spearman(np.abs(av), np.abs(bv)),
                 ssim=ssim, hog_pearson=hog_pearson)
