@@ -35,7 +35,7 @@ if __name__ == "__main__":
         batch_size=256,
         dataset_size=1.0,  # Use the full dataset
         time_limit=86400*4,  # 96 hours
-        max_nr_epochs=7,
+        max_nr_epochs=50,
         patience=5
      )
     train_model(config_dcnn, "DCNN")
