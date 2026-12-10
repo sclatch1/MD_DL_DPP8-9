@@ -1,3 +1,4 @@
+import argparse
 import os
 
 
@@ -5,7 +6,13 @@ from src.models.SCNN import SCNN
 from src.training.training_setup import train_model
 from src.config.training_config import TrainingConfig
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--normalize", action=argparse.BooleanOptionalAction, default=True,
+                        help="Apply isotropic scaling after positioning.")
+    args = parser.parse_args()
+
     config_scnn = TrainingConfig(
+        normalize=args.normalize,
         model_class=SCNN,
         model_args={
             "input_size": 168,

@@ -4,7 +4,7 @@ Run from the repository root:
     python -m src.cli.preprocess_images --input-dir /path/to/shards --output-dir /path/to/images
 
 Each output safetensors file contains images [B, 3, 168, 168], labels,
-and num_atoms. No random augmentation is applied.
+and num_atoms. Rigid augmentation runs before optional normalization.
 """
 
 import argparse
@@ -22,7 +22,13 @@ def main():
     parser.add_argument("--input-dir", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--batch-size", type=int, default=32)
+    parser.add_argument("--normalize", action=argparse.BooleanOptionalAction, default=True,
+                        help="Apply isotropic scaling after positioning.")
+    parser.add_argument("--global-radius", type=float, help="Reuse global_radius from training_config.json. The translation margin is added automatically.")
     args = parser.parse_args()
+
+    if args.normalize and args.global_radius is None:
+        parser.error("--normalize requires --global-radius from training_config.json")
 
     source = args.input_dir.resolve()
     output = args.output_dir.resolve()
@@ -50,7 +56,7 @@ def main():
                     end = min(start + args.batch_size, count)
                     batch = {key: f.get_slice(key)[start:end] for key in keys}
                     images, labels = prepare_model_batch(
-                        batch, device="cpu", scramble=True
+                        batch, device="cpu", scramble=True, normalize=args.normalize, global_radius=args.global_radius
                     )
                     target = destination / f"batch_{start:07d}_{end:07d}.safetensors"
                     temporary = target.with_suffix(".part")
@@ -60,7 +66,9 @@ def main():
                         str(temporary),
                         metadata={"source_shard": str(path.relative_to(source)),
                                   "start": str(start), "end_exclusive": str(end),
-                                  "scramble": "true"},
+                                  "scramble": "true",
+                                  "global_radius": str(args.global_radius),
+                                  "normalize": str(args.normalize).lower()},
                     )
                     temporary.replace(target)
                     total += len(images)

@@ -1,3 +1,4 @@
+import argparse
 import os
 
 from huggingface_hub import HfApi
@@ -13,7 +14,13 @@ from dotenv import load_dotenv
 if __name__ == "__main__":
     load_dotenv()
 
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--normalize", action=argparse.BooleanOptionalAction, default=True,
+                        help="Apply isotropic scaling after positioning.")
+    args = parser.parse_args()
+
     config_dcnn = TrainingConfig(
+        normalize=args.normalize,
         model_class=DCNN,
         model_args={
             "growth_rate": 48,

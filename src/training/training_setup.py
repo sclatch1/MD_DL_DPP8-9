@@ -1,3 +1,4 @@
+from src.training.batch_preprocessing import training_radius
 import os
 import gc
 from datetime import datetime
@@ -92,7 +93,6 @@ def initialize_run_directory(model_name):
 def train_model(config: TrainingConfig, model_name: str):
     """Main training function - single entry point for all models"""
     load_dotenv() # Load environment variables from .env file
-    batch_preparation_fn = config.batch_preparation_fn 
     
     # Setup
     run_dir = initialize_run_directory(model_name)
@@ -112,15 +112,17 @@ def train_model(config: TrainingConfig, model_name: str):
             model = None
             dataloaders = None
             try:
-                # Save the config for this run
-                config.save(os.path.join(run_dir))
-
                 # Initialize model and data for this attempt (batch size may change after OOM).
                 model = config.model_class(**config.model_args)
                 dataloaders = initialize_dataloaders(config, dotenv_manager=dotenv_manager)
+                device = get_device()
+                if config.normalize and config.global_radius is None:
+                    config.global_radius = training_radius(dataloaders["train"], device)
+                    logger.info(f"Training radius = {config.global_radius}")
+                config.save(run_dir)
+                batch_preparation_fn = config.configure_batch_preparation(config.batch_preparation_fn)
 
                 # Setup training
-                device = get_device()
                 criterion = config.criterion()
                 if isinstance(criterion, nn.Module):
                     criterion = criterion.to(device)

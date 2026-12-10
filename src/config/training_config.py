@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field, asdict
+from functools import partial
 import importlib
 import os
 import sys
@@ -79,6 +80,13 @@ class TrainingConfig:
     num_cpus:int = field(default_factory=calculate_num_cpus)
 
     
+
+    # Apply isotropic scaling after positioning to model inputs.
+    normalize: bool = True
+    global_radius: float | None = None
+
+    def configure_batch_preparation(self, prepare_batch):
+        return partial(prepare_batch, normalize=self.normalize, global_radius=self.global_radius)
 
     def save(self, path):
         torch.save(asdict(self), os.path.join(path, "training_config.pt"))

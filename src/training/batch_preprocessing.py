@@ -1,16 +1,18 @@
 """Convert molecular coordinate batches into model-ready tensors.
 
 Image models receive ``[B, 3, 168, 168]`` tensors, while sequence models
-receive normalized ``[B, T, 3]`` coordinate sequences. Both paths preserve
+receive ``[B, T, 3]`` coordinate sequences. Both paths preserve
 the valid-atom count so padded coordinates do not affect normalization.
 """
 
+import math
 import time
 
 import torch
 from src.training.LabelEncoder import LabelEncoder
 
 label_encoder = LabelEncoder()
+TRANSLATION_LIMIT = 70.0
 TARGET_SIZE = 168
 TARGET_PIXELS = TARGET_SIZE * TARGET_SIZE
 
@@ -101,7 +103,7 @@ def _rodrigues_rotation_matrix(vector, random_vector, device):
     return torch.eye(3, dtype=vector.dtype, device=device) + s * kmat + (1.0 - c) * kmat_sq
 
 
-def _scramble_in_place(coords, num_atoms, diameter=140.0, seed=None):
+def _scramble_in_place(coords, num_atoms, diameter=2 * TRANSLATION_LIMIT, seed=None):
     """Randomly rotate and translate valid atoms while leaving padding unchanged."""
     # Keep valid atoms together, then randomize orientation and position in a bounded volume.
     radius = diameter / 2.0
@@ -156,7 +158,7 @@ def _scramble_in_place(coords, num_atoms, diameter=140.0, seed=None):
             rotated = torch.bmm(coords, rotation.transpose(1, 2))
             rotated = torch.where(valid_mask_3d, rotated, coords)
 
-    # Translate each sample so its center of mass lands at a random point.
+    # Place the geometric centroid at the sampled translation.
     random_points = (torch.rand(batch_size, 3, **rand_kwargs) * 2.0 - 1.0) * radius
     denom = n_real.to(dtype=coords.dtype).unsqueeze(1)
     com = (rotated * valid_mask_3d.to(dtype=coords.dtype)).sum(dim=1) / denom
@@ -166,61 +168,71 @@ def _scramble_in_place(coords, num_atoms, diameter=140.0, seed=None):
     coords.copy_(torch.where(valid_mask_3d, translated, coords))
 
 
-def _coords_to_rgb(coords, num_atoms):
-    """Normalize coordinates and reshape them into RGB image tensors."""
-    # Project the packed coordinates into a fixed square image layout.
-    batch_size, current_len, _ = coords.shape
-    device = coords.device
-    out = torch.zeros((batch_size, TARGET_PIXELS, 3), dtype=coords.dtype, device=device)
-
-    # Copy as many coordinates as fit, then normalize only the valid atoms.
-    copy_len = min(current_len, TARGET_PIXELS)
-    out[:, :copy_len, :] = coords[:, :copy_len, :]
-
-    n_real = num_atoms.to(device=device, dtype=torch.long).clamp(min=1, max=copy_len)
-    pixel_idx = torch.arange(TARGET_PIXELS, device=device).unsqueeze(0)
-    valid_mask = pixel_idx < n_real.unsqueeze(1)
-    valid_mask_3d = valid_mask.unsqueeze(-1)
-
-    finfo = torch.finfo(out.dtype)
-    masked_min = torch.where(valid_mask_3d, out, torch.full_like(out, finfo.max))
-    masked_max = torch.where(valid_mask_3d, out, torch.full_like(out, finfo.min))
-    coords_min = masked_min.min(dim=1).values
-    coords_max = masked_max.max(dim=1).values
-    coords_range = (coords_max - coords_min).clamp_min(1e-8)
-
-    out = (out - coords_min.unsqueeze(1)) / coords_range.unsqueeze(1)
-    out = torch.where(valid_mask_3d, out, torch.zeros_like(out))
-    # [B, TARGET_PIXELS, TARGET_PIXELS, 3] -> [B, 3, TARGET_SIZE, TARGET_SIZE]
-    out = out.view(batch_size, TARGET_SIZE, TARGET_SIZE, 3).permute(0, 3, 1, 2).contiguous()
-    return out
+def _atom_mask(coords, num_atoms):
+    indices = torch.arange(coords.size(1), device=coords.device)
+    return (indices < num_atoms.reshape(-1, 1)).unsqueeze(-1)
 
 
-def _coords_to_sequence(coords, num_atoms):
-    """Normalize coordinates per sample while retaining ``[B, T, 3]`` layout."""
-    batch_size, seq_len, _ = coords.shape
-    device = coords.device
-
-    # Center each sequence before scaling so the model sees relative geometry.
-    coords = coords - coords.mean(dim=1, keepdim=True)
-    n_real = num_atoms.to(device=device, dtype=torch.long).clamp(min=1, max=seq_len)
-    atom_idx = torch.arange(seq_len, device=device).unsqueeze(0)
-    valid_mask = atom_idx < n_real.unsqueeze(1)
-    valid_mask_3d = valid_mask.unsqueeze(-1)
-
-    finfo = torch.finfo(coords.dtype)
-    masked_min = torch.where(valid_mask_3d, coords, torch.full_like(coords, finfo.max))
-    masked_max = torch.where(valid_mask_3d, coords, torch.full_like(coords, finfo.min))
-    coords_min = masked_min.min(dim=1).values
-    coords_max = masked_max.max(dim=1).values
-    coords_range = (coords_max - coords_min).clamp_min(1e-8)
-
-    normalized = (coords - coords_min.unsqueeze(1)) / coords_range.unsqueeze(1)
-    normalized = torch.where(valid_mask_3d, normalized, torch.zeros_like(normalized))
-    return normalized.contiguous()
+def _center_coordinates(coords, num_atoms):
+    mask = _atom_mask(coords, num_atoms)
+    valid = torch.where(mask, coords, 0.)
+    centroid = valid.sum(1, keepdim=True) / mask.sum(1, keepdim=True).clamp_min(1)
+    centered = torch.where(mask, valid - centroid, 0.)
+    return centered
 
 
-def prepare_model_batch(batch, device, scramble=False, log_every_steps=0, seed=None):
+def _position_coordinates(coords, num_atoms, scramble, seed):
+    # Evaluation uses the same reference origin with zero translation.
+    centered = _center_coordinates(coords, num_atoms)
+    if scramble:
+        _scramble_in_place(centered, num_atoms, seed=seed)
+    return centered
+
+
+def _radius(centered):
+    return centered.norm(dim=-1, keepdim=True).amax(dim=1, keepdim=True)
+
+
+@torch.no_grad()
+def training_radius(loader, device):
+    """Fit one scale using only training frames, streaming one batch at a time."""
+    maximum = torch.zeros((), device=device)
+    for batch in loader:
+        coords = _coords_to_tensor(batch["data"], device)
+        counts = _num_atoms_to_tensor(batch.get("num_atoms"), coords, device)
+        centered = _center_coordinates(coords, counts)
+        maximum = torch.maximum(maximum, _radius(centered).amax())
+    radius = maximum.item()
+    if not math.isfinite(radius) or radius <= 0:
+        raise ValueError("Training frames must have a finite positive maximum radius")
+    return radius
+
+
+def _coords_to_sequence(coords, num_atoms, *, normalize=True, global_radius=None):
+    """Encode already positioned coordinates without moving their centroid."""
+    mask = _atom_mask(coords, num_atoms)
+    valid = torch.where(mask, coords, 0.)
+    if not normalize:
+        return valid.contiguous()
+    if global_radius is None:
+        radius = _radius(_center_coordinates(coords, num_atoms))
+    else:
+        radius = float(global_radius)
+        if not math.isfinite(radius) or radius <= 0:
+            raise ValueError("global_radius must be finite and positive")
+    # Reserve room for the sampled translation on every axis.
+    scale = radius + TRANSLATION_LIMIT
+    return torch.where(mask, (valid / scale + 1.) * 0.5, 0.).contiguous()
+
+
+def _coords_to_rgb(coords, num_atoms, *, normalize=True, global_radius=None):
+    atoms = _coords_to_sequence(coords[:, :TARGET_PIXELS], num_atoms,
+                                normalize=normalize, global_radius=global_radius)
+    packed = torch.nn.functional.pad(atoms, (0, 0, 0, TARGET_PIXELS - atoms.size(1)))
+    return packed.reshape(len(coords), TARGET_SIZE, TARGET_SIZE, 3).permute(0, 3, 1, 2).contiguous()
+
+
+def prepare_model_batch(batch, device, scramble=False, log_every_steps=0, seed=None, *, normalize=True, global_radius=None):
     """Prepare one collated batch for image models.
 
     Returns ``(images, labels)`` where images have shape ``[B, 3, 168, 168]``.
@@ -253,13 +265,12 @@ def prepare_model_batch(batch, device, scramble=False, log_every_steps=0, seed=N
     
     # Step 5: Scramble (if enabled)
     t0 = time.time()
-    if scramble:
-        _scramble_in_place(coords, num_atoms, seed=seed)
+    coords = _position_coordinates(coords, num_atoms, scramble, seed)
     timings['scramble'] = time.time() - t0
     
     # Step 6: Convert to RGB images
     t0 = time.time()
-    images = _coords_to_rgb(coords, num_atoms)
+    images = _coords_to_rgb(coords, num_atoms, normalize=normalize, global_radius=global_radius)
     timings['coords_to_rgb'] = time.time() - t0
     
     # Print timing every N calls (e.g., every 10 batches)
@@ -276,15 +287,14 @@ def prepare_model_batch(batch, device, scramble=False, log_every_steps=0, seed=N
     return images, labels
 
 
-def prepare_sequence_batch(batch, device, scramble=False, log_every_steps=0, seed=None):
+def prepare_sequence_batch(batch, device, scramble=False, log_every_steps=0, seed=None, *, normalize=True, global_radius=None):
     """Prepare packed coordinates for sequence models as ``[B, T, 3]`` tensors."""
     labels = _labels_to_tensor(batch["labels"], device)
     coords = _coords_to_tensor(batch["data"], device)
     num_atoms = _num_atoms_to_tensor(batch.get("num_atoms"), coords, device)
 
     # Optional augmentation mirrors the image path so both model types see the same geometry.
-    if scramble:
-        _scramble_in_place(coords, num_atoms, seed=seed)
+    coords = _position_coordinates(coords, num_atoms, scramble, seed)
 
-    sequence = _coords_to_sequence(coords, num_atoms)
+    sequence = _coords_to_sequence(coords, num_atoms, normalize=normalize, global_radius=global_radius)
     return sequence, labels
