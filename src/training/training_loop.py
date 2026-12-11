@@ -63,7 +63,7 @@ def training_loop(
         logging.warning("Training on CPU, this may be slow. Consider using a GPU for faster training.")
 
 
-    best_model_state_dict = None
+    lowest_loss = float("inf")
     epochs_best_model = None
     metrics = Metrics(patience=patience, minimum_delta=minimum_delta)
 
@@ -197,7 +197,8 @@ def training_loop(
             logging.info('-' * 100)
 
             improved = metrics.model_improved()
-            if improved:
+            if val_loss < lowest_loss:
+                lowest_loss = val_loss
                 # remove old best model file if it exists
                 if current_best_model_path and os.path.exists(current_best_model_path):
                     os.remove(current_best_model_path)
@@ -205,7 +206,7 @@ def training_loop(
                 current_best_model_path = save_model(model, model_folder, f'current_best_model_epoch_{current_epoch}')
                 logging.info(f"\tSaved best model at epoch {current_epoch} to {current_best_model_path}")
                 epochs_best_model = current_epoch
-            else:
+            if not improved:
                 metrics.patience_counter += 1
 
             logging.info(f'\tPatience Counter: {metrics.patience_counter}/{patience}')
@@ -243,9 +244,9 @@ def training_loop(
             logging.info("Time limit reached, stopping training.")
             break
 
-    if best_model_state_dict is None:
-        best_model_state_dict = model.state_dict()
-        epochs_best_model = (current_epoch - 1) if current_epoch > 0 else 0
+    if current_best_model_path is None:
+        raise RuntimeError("Training finished without a usable validation checkpoint")
+    best_model_state_dict = torch.load(current_best_model_path, map_location="cpu", weights_only=True)
 
     logging.info('Finished Training')
     return best_model_state_dict, epochs_best_model,metrics

@@ -6,6 +6,7 @@ import torch
 from dotenv import load_dotenv
 from src.data.data_loading.HFDataloader import initialize_dataloaders
 from src.training.model_testing import model_testing
+from src.training.metric_functions import calculate_statistics
 from src.training.utils import get_device
 from src.training.training_loop import training_loop
 from src.infrastructure.dotenvManager import dotenvManager
@@ -90,7 +91,7 @@ def initialize_run_directory(model_name):
     return model_dir
     
 
-def train_model(config: TrainingConfig, model_name: str):
+def train_model(config: TrainingConfig, model_name: str, *, validation_only=False):
     """Main training function - single entry point for all models"""
     load_dotenv() # Load environment variables from .env file
     
@@ -114,7 +115,9 @@ def train_model(config: TrainingConfig, model_name: str):
             try:
                 # Initialize model and data for this attempt (batch size may change after OOM).
                 model = config.model_class(**config.model_args)
-                dataloaders = initialize_dataloaders(config, dotenv_manager=dotenv_manager)
+                dataloaders = initialize_dataloaders(
+                    config, dotenv_manager=dotenv_manager, splits=["train", "val"] if validation_only else None,
+                )
                 device = get_device()
                 if config.normalize and config.global_radius is None:
                     config.global_radius = training_radius(dataloaders["train"], device)
@@ -178,18 +181,25 @@ def train_model(config: TrainingConfig, model_name: str):
                     time_limit=config.time_limit
                 )
                 # After training, restore the model state to the best checkpoint for testing and saving results
-                model.load_state_dict(model_state_dict)
-                # Run testing on the best model
-                model_testing(
-                    model,
-                    dataloaders["test"],
-                    criterion,
-                    device,
-                    batch_preparation_fn=batch_preparation_fn,
-                    output_dir=run_dir,
-                    max_batches=config.test_max_batches,
-                    log_every_n_batches=config.log_every_n_batches,
-                )
+                getattr(model, "_orig_mod", model).load_state_dict(model_state_dict)
+                if validation_only:
+                    validation = calculate_statistics(
+                        model, dataloaders["val"], criterion, device,
+                        batch_preparation_fn=batch_preparation_fn, split_name="validation",
+                        statistics_to_compute=["accuracy", "macro_f1"],
+                        max_batches=config.validation_max_batches,
+                    )
+                else:
+                    model_testing(
+                        model,
+                        dataloaders["test"],
+                        criterion,
+                        device,
+                        batch_preparation_fn=batch_preparation_fn,
+                        output_dir=run_dir,
+                        max_batches=config.test_max_batches,
+                        log_every_n_batches=config.log_every_n_batches,
+                    )
                 # Save the model and metrics after training and testing
                 save_results(model_state_dict, run_dir, model_name, metrics)
                 logger.info("Training complete.")
@@ -206,6 +216,8 @@ def train_model(config: TrainingConfig, model_name: str):
                     "final_validation_loss": metrics.validation_loss[-1] if metrics.validation_loss else None,
                     "config": config,
                 }
+                if validation_only:
+                    training_result["validation_at_best_loss"] = validation
                 break
             # Handle CUDA OOM errors and retry with reduced batch size if configured to do so 
             except Exception as exc:

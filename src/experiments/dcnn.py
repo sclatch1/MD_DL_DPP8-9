@@ -1,29 +1,16 @@
 import argparse
-import os
 
-from huggingface_hub import HfApi
-
-from src.training.training_setup import train_model
-from src.models.DCNN import DCNN
-from src.transform.tranformators import apply_image_transform, apply_image_transform_noscramble
-from src.config.training_config import TrainingConfig
-import datasets
-import os
 from dotenv import load_dotenv
 
-if __name__ == "__main__":
-    load_dotenv()
+from src.config.training_config import TrainingConfig
+from src.models.DCNN import DCNN
+from src.training.training_setup import train_model
 
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--normalize", action=argparse.BooleanOptionalAction, default=True,
-                        help="Apply isotropic scaling after positioning.")
-    parser.add_argument("--scramble", action=argparse.BooleanOptionalAction, default=True,
-                        help="Apply random rotation and translation to training frames.")
-    args = parser.parse_args()
 
-    config_dcnn = TrainingConfig(
-        normalize=args.normalize,
-        scramble=args.scramble,
+def dcnn_config(*, normalize, scramble):
+    return TrainingConfig(
+        normalize=normalize,
+        scramble=scramble,
         model_class=DCNN,
         model_args={
             "growth_rate": 48,
@@ -41,4 +28,16 @@ if __name__ == "__main__":
         max_nr_epochs=50,
         patience=5
      )
-    train_model(config_dcnn, "DCNN")
+
+
+if __name__ == "__main__":
+    load_dotenv()
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--normalize", action=argparse.BooleanOptionalAction, default=True,
+                        help="Apply isotropic scaling after positioning.")
+    parser.add_argument("--scramble", action=argparse.BooleanOptionalAction, default=True,
+                        help="Apply random rotation and translation to training frames.")
+    args = parser.parse_args()
+
+    train_model(dcnn_config(normalize=args.normalize, scramble=args.scramble), "DCNN")

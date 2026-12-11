@@ -169,6 +169,8 @@ def calculate_statistics(
         statistics["accuracy"] = accuracy_score(all_labels, all_predictions)
     if "loss" in statistics_to_compute:
         statistics["loss"] = total_loss / max(num_batches, 1)
+    if "macro_f1" in statistics_to_compute:
+        statistics["macro_f1"] = f1_score(all_labels, all_predictions, labels=range(5), average="macro", zero_division=0)
     if "precision" in statistics_to_compute:
         statistics["precision"] = precision_score(all_labels, all_predictions, average='weighted', zero_division=0)
     if "recall" in statistics_to_compute:
