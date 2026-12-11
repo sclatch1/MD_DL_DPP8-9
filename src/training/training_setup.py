@@ -59,7 +59,7 @@ def save_results(model_state_dict, model_dir: str, model_name: str, metrics):
     logging.info(f"Plot saved to: {plot_path}")
 
 
-def _warmup_with_batch_fn(model, dataloader, optimizer, criterion, device, batch_preparation_fn, steps=5):
+def _warmup_with_batch_fn(model, dataloader, optimizer, criterion, device, batch_preparation_fn, steps=5, scramble=True):
     train_iter = iter(dataloader)
     for step_idx in range(steps):
         fetch_start = datetime.now()
@@ -70,7 +70,7 @@ def _warmup_with_batch_fn(model, dataloader, optimizer, criterion, device, batch
         fetch_elapsed = (datetime.now() - fetch_start).total_seconds()
         step_start = datetime.now()
         model.train()
-        inputs, labels = batch_preparation_fn(batch, device, scramble=True)
+        inputs, labels = batch_preparation_fn(batch, device, scramble=scramble)
         optimizer.zero_grad(set_to_none=True)
         outputs = model(inputs)
         loss = criterion(outputs, labels)
@@ -154,6 +154,7 @@ def train_model(config: TrainingConfig, model_name: str):
                             device,
                             batch_preparation_fn=batch_preparation_fn,
                             steps=warmup_steps,
+                            scramble=config.scramble,
                         )
                     else:
                         logger.info("Skipping explicit compile warmup (compile_warmup_steps=0).")
@@ -173,6 +174,7 @@ def train_model(config: TrainingConfig, model_name: str):
                     validation_max_batches=config.validation_max_batches,
                     patience=config.patience,
                     minimum_delta=config.minimum_delta,
+                    scramble=config.scramble,
                     time_limit=config.time_limit
                 )
                 # After training, restore the model state to the best checkpoint for testing and saving results

@@ -17,10 +17,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--normalize", action=argparse.BooleanOptionalAction, default=True,
                         help="Apply isotropic scaling after positioning.")
+    parser.add_argument("--scramble", action=argparse.BooleanOptionalAction, default=True,
+                        help="Apply random rotation and translation to training frames.")
     args = parser.parse_args()
 
     config_dcnn = TrainingConfig(
         normalize=args.normalize,
+        scramble=args.scramble,
         model_class=DCNN,
         model_args={
             "growth_rate": 48,

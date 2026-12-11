@@ -29,6 +29,7 @@ def training_loop(
     patience=10,
     minimum_delta=0.001,
     time_limit=None,
+    scramble=True,
 ):
     # Set up device and AMP settings
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -105,7 +106,7 @@ def training_loop(
             interval_data_wait += time.time() - data_wait_start
 
             prep_start = time.time()
-            prepared_inputs, prepared_labels = batch_preparation_fn(batch, device, scramble=True)
+            prepared_inputs, prepared_labels = batch_preparation_fn(batch, device, scramble=scramble)
             interval_prep_time += time.time() - prep_start
 
             compute_start = time.time()

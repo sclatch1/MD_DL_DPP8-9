@@ -85,6 +85,9 @@ class TrainingConfig:
     normalize: bool = True
     global_radius: float | None = None
 
+    # Randomly rotate and translate training frames.
+    scramble: bool = True
+
     def configure_batch_preparation(self, prepare_batch):
         return partial(prepare_batch, normalize=self.normalize, global_radius=self.global_radius)
 
