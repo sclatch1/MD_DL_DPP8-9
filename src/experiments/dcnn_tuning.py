@@ -40,7 +40,7 @@ def main():
         writer.writeheader()
         for rate in args.learning_rates:
             torch.manual_seed(args.seed)
-            config = dcnn_config(normalize=args.normalize, scramble=False)
+            config = dcnn_config(normalize=args.normalize, scramble=True)
             config.learning_rate = rate
             config.global_radius = radius
             config.oom_retry_enabled = False  # Keep batch size fixed across trials.
