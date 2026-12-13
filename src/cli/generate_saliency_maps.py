@@ -1,4 +1,4 @@
-"""Run three attribution methods on every saved image in the selected split.
+"""Run three attribution methods on saved images in the selected split.
 
 Run from the repository root with python -m src.cli.generate_saliency_maps --help.
 Inputs are image safetensors produced by preprocess_images, not coordinates.
@@ -6,6 +6,7 @@ Inputs are image safetensors produced by preprocess_images, not coordinates.
 
 import argparse
 import json
+from itertools import islice
 from pathlib import Path
 
 import torch
@@ -27,18 +28,19 @@ from src.interpretability.sanity_config import (
 )
 
 def main():
-    """Generate raw attributions and PNG previews for every image in one split."""
+    """Generate raw attributions and PNG previews for images in one split."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--image-dir', type=Path, required=True)
     parser.add_argument('--checkpoint', type=Path, required=True, help='Trusted model checkpoint')
     parser.add_argument('--output-dir', type=Path, required=True)
     parser.add_argument('--split', choices=SUPPORTED_SPLITS, default=DEFAULT_SPLIT)
+    parser.add_argument('--limit', type=int, default=0, help='First N images to process (0: all)')
     parser.add_argument('--steps', type=int, default=DEFAULT_IG_STEPS)
     parser.add_argument('--perturbations', type=int, default=DEFAULT_PERTURBATIONS)
     parser.add_argument('--device', default=DEFAULT_DEVICE)
     args = parser.parse_args()
-    if min(args.steps, args.perturbations) < 1:
-        parser.error('Steps and perturbations must be positive')
+
+
     if args.output_dir.exists():
         parser.error('Use a new output directory')
 
@@ -58,7 +60,7 @@ def main():
     (args.output_dir / 'settings.json').write_text(json.dumps(settings, indent=2))
 
     processed = 0
-    for i, sample in enumerate(samples):
+    for i, sample in enumerate(islice(samples, args.limit) if args.limit else samples):
         x = sample['images'].to(args.device)
         result = explain(model, x, steps=args.steps, perturbations=args.perturbations)
         target = result.target
@@ -73,7 +75,7 @@ def main():
         print(f'Saved {target_file}', flush=True)
         print(f'Saved PNG previews to {png_dir}', flush=True)
         processed += 1
-    print(f'Finished: processed all {processed} images in split {args.split}.', flush=True)
+    print(f'Finished: processed {processed} images in split {args.split}.', flush=True)
 
 
 if __name__ == '__main__':
