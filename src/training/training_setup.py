@@ -91,10 +91,13 @@ def initialize_run_directory(model_name):
     return model_dir
     
 
-def train_model(config: TrainingConfig, model_name: str, *, validation_only=False):
+def train_model(config: TrainingConfig, model_name: str, *, validation_only=False, test_splits=("test",)):
     """Main training function - single entry point for all models"""
     load_dotenv() # Load environment variables from .env file
     
+    if validation_only:
+        test_splits = ()
+
     # Setup
     run_dir = initialize_run_directory(model_name)
     logger = init_logger(model_dir=run_dir, log_mode=LOGGING_DEBUG, log_file="debug.log")
@@ -116,7 +119,7 @@ def train_model(config: TrainingConfig, model_name: str, *, validation_only=Fals
                 # Initialize model and data for this attempt (batch size may change after OOM).
                 model = config.model_class(**config.model_args)
                 dataloaders = initialize_dataloaders(
-                    config, dotenv_manager=dotenv_manager, splits=["train", "val"] if validation_only else None,
+                    config, dotenv_manager=dotenv_manager, splits=["train", "val", *test_splits],
                 )
                 device = get_device()
                 if config.normalize and config.channel_stats is None:
@@ -194,17 +197,22 @@ def train_model(config: TrainingConfig, model_name: str, *, validation_only=Fals
                         scramble=config.scramble_eval,
                     )
                 else:
-                    model_testing(
-                        model,
-                        dataloaders["test"],
-                        criterion,
-                        device,
-                        batch_preparation_fn=batch_preparation_fn,
-                        output_dir=run_dir,
-                        max_batches=config.test_max_batches,
-                        log_every_n_batches=config.log_every_n_batches,
-                        scramble=config.scramble_eval,
-                    )
+                    for split in test_splits:
+                        # Keep existing internal results at the run root.
+                        output_dir = run_dir if split == "test" else os.path.join(run_dir, split)
+                        os.makedirs(output_dir, exist_ok=True)
+                        model_testing(
+                            model,
+                            dataloaders[split],
+                            criterion,
+                            device,
+                            split_name=split,
+                            batch_preparation_fn=batch_preparation_fn,
+                            output_dir=output_dir,
+                            max_batches=config.test_max_batches,
+                            log_every_n_batches=config.log_every_n_batches,
+                            scramble=config.scramble_eval,
+                        )
                 # Save the model and metrics after training and testing
                 save_results(model_state_dict, run_dir, model_name, metrics)
                 logger.info("Training complete.")

@@ -31,5 +31,5 @@ if __name__ == "__main__":
         learning_rate = 1e-4,
     )
 
-    train_model(config_scnn, "SCNN")
+    train_model(config_scnn, "SCNN", test_splits=("test", "external"))
 

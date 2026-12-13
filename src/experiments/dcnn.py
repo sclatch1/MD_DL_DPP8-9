@@ -44,4 +44,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     train_model(dcnn_config(normalize=args.normalize, scramble=args.scramble,
-                            scramble_eval=args.scramble_eval), "DCNN")
+                            scramble_eval=args.scramble_eval), "DCNN", test_splits=("test", "external"))
