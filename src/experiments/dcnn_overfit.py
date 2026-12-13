@@ -12,7 +12,7 @@ from torch.utils.data import DataLoader
 from src.data.data_loading.SafetensorsDataset import ShardedSafetensorsDataset
 from src.models.DCNN import DCNN
 from src.training.LabelEncoder import LabelEncoder
-from src.training.batch_preprocessing import prepare_model_batch, training_radius
+from src.training.batch_preprocessing import prepare_model_batch, training_channel_stats
 
 
 def load_balanced_frames(cache_dir, frames_per_class, seed):
@@ -39,13 +39,13 @@ def load_balanced_frames(cache_dir, frames_per_class, seed):
 
 
 @torch.no_grad()
-def evaluate(model, batches, criterion, device, normalize, radius):
+def evaluate(model, batches, criterion, device, stats, scramble):
     model.eval()
     total_loss = 0.0
     correct = 0
     counts = torch.zeros(len(LabelEncoder.label_mapping), dtype=torch.long)
     for batch in batches:
-        images, labels = prepare_model_batch(batch, device, normalize=normalize, global_radius=radius)
+        images, labels = prepare_model_batch(batch, device, scramble=scramble, channel_stats=stats)
         logits = model(images)
         predictions = logits.argmax(dim=1)
         total_loss += criterion(logits, labels).item() * labels.numel()
@@ -62,9 +62,8 @@ def main():
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--epochs", type=int, default=20)
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--scramble", action="store_true", help="Scramble frames during training only.")
+    parser.add_argument("--scramble", action=argparse.BooleanOptionalAction, default=True, help="Use fixed poses for training and evaluation.")
     parser.add_argument("--normalize", action=argparse.BooleanOptionalAction, default=True)
-    parser.add_argument("--global-radius", type=float, help="Use the radius from training_config.json.")
     args = parser.parse_args()
     if args.cache_dir is None:
         parser.error("set SAFETENSOR_DIR or pass --cache-dir")
@@ -79,16 +78,14 @@ def main():
         generator=torch.Generator().manual_seed(args.seed),
     )
     eval_batches = DataLoader(frames, batch_size=args.batch_size)
-    radius = args.global_radius
-    if args.normalize and radius is None:
-        radius = training_radius(eval_batches, device)
+    stats = training_channel_stats(eval_batches, device, scramble=args.scramble) if args.normalize else None
 
     model = DCNN(dropout_rate=0.0, feature_dropout_rate=0.0, transition_dropout_rate=0.0).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=1e-4, weight_decay=1e-2)
     criterion = torch.nn.CrossEntropyLoss()
     print(
         f"{len(frames)} train frames ({args.frames_per_class}/class), device={device}, "
-        f"scramble={args.scramble}, normalize={args.normalize}, global_radius={radius}",
+        f"scramble={args.scramble}, normalize={args.normalize}, channel_stats={stats}",
         flush=True,
     )
 
@@ -97,14 +94,14 @@ def main():
             model.train()
             for batch in train_batches:
                 images, labels = prepare_model_batch(
-                    batch, device, scramble=args.scramble, normalize=args.normalize, global_radius=radius,
+                    batch, device, scramble=args.scramble, channel_stats=stats,
                 )
                 optimizer.zero_grad(set_to_none=True)
                 loss = criterion(model(images), labels)
                 loss.backward()
                 optimizer.step()
 
-        loss, accuracy, counts = evaluate(model, eval_batches, criterion, device, args.normalize, radius)
+        loss, accuracy, counts = evaluate(model, eval_batches, criterion, device, stats, args.scramble)
         print(f"Epoch {epoch:2d} | Same-frame loss {loss:.4f} | Acc {accuracy:.1%} | Predictions {counts}", flush=True)
     print(f"Prediction order: {', '.join(LabelEncoder().get_classes())}")
 

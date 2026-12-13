@@ -81,19 +81,15 @@ class TrainingConfig:
 
     
 
-    # Apply isotropic scaling after positioning to model inputs.
     normalize: bool = True
-    global_radius: float | None = None
-    legacy_rgb_normalization: bool = False
-
-    # Randomly rotate and translate training frames.
+    channel_stats: dict | None = None
     scramble: bool = True
-    scramble_eval: bool = False
+    scramble_eval: bool = True
 
     def configure_batch_preparation(self, prepare_batch):
-        if self.legacy_rgb_normalization:
-            return partial(prepare_batch, legacy_rgb_normalization=True)
-        return partial(prepare_batch, normalize=self.normalize, global_radius=self.global_radius)
+        if self.normalize and self.channel_stats is None:
+            raise ValueError("Missing training XYZ statistics. Use a checkpoint trained with DNN normalization.")
+        return partial(prepare_batch, channel_stats=self.channel_stats if self.normalize else None)
 
     def save(self, path):
         torch.save(asdict(self), os.path.join(path, "training_config.pt"))

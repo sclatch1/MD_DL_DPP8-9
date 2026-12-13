@@ -1,4 +1,4 @@
-from src.training.batch_preprocessing import training_radius
+from src.training.batch_preprocessing import training_channel_stats
 import os
 import gc
 from datetime import datetime
@@ -119,9 +119,11 @@ def train_model(config: TrainingConfig, model_name: str, *, validation_only=Fals
                     config, dotenv_manager=dotenv_manager, splits=["train", "val"] if validation_only else None,
                 )
                 device = get_device()
-                if config.normalize and not config.legacy_rgb_normalization and config.global_radius is None:
-                    config.global_radius = training_radius(dataloaders["train"], device)
-                    logger.info(f"Training radius = {config.global_radius}")
+                if config.normalize and config.channel_stats is None:
+                    config.channel_stats = training_channel_stats(
+                        dataloaders["train"], device, scramble=config.scramble
+                    )
+                    logger.info(f"Training XYZ statistics = {config.channel_stats}")
                 config.save(run_dir)
                 batch_preparation_fn = config.configure_batch_preparation(config.batch_preparation_fn)
 

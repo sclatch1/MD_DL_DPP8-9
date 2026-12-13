@@ -7,12 +7,11 @@ from src.models.DCNN import DCNN
 from src.training.training_setup import train_model
 
 
-def dcnn_config(*, normalize, scramble, legacy_rgb_normalization=False, scramble_eval=False):
+def dcnn_config(*, normalize, scramble, scramble_eval=None):
     return TrainingConfig(
         normalize=normalize,
         scramble=scramble,
-        scramble_eval=scramble_eval,
-        legacy_rgb_normalization=legacy_rgb_normalization,
+        scramble_eval=scramble if scramble_eval is None else scramble_eval,
         model_class=DCNN,
         model_args={
             "growth_rate": 48,
@@ -37,17 +36,12 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--normalize", action=argparse.BooleanOptionalAction, default=True,
-                        help="Apply isotropic scaling after positioning.")
+                        help="Standardize XYZ using training channel statistics.")
     parser.add_argument("--scramble", action=argparse.BooleanOptionalAction, default=True,
                         help="Apply random rotation and translation to training frames.")
-    parser.add_argument("--scramble-eval", action="store_true",
-                        help="Also scramble validation and test frames.")
-    parser.add_argument("--legacy-rgb-normalization", action="store_true",
-                        help="Use the former per-frame XYZ min/max scaling, with no pre-scramble centering.")
+    parser.add_argument("--scramble-eval", action=argparse.BooleanOptionalAction,
+                        help="Scramble evaluation frames (defaults to the training setting).")
     args = parser.parse_args()
-    if args.legacy_rgb_normalization and not args.normalize:
-        parser.error("--legacy-rgb-normalization always normalizes; do not combine it with --no-normalize")
 
     train_model(dcnn_config(normalize=args.normalize, scramble=args.scramble,
-                            legacy_rgb_normalization=args.legacy_rgb_normalization,
                             scramble_eval=args.scramble_eval), "DCNN")

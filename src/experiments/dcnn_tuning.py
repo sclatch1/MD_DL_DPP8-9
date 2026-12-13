@@ -31,7 +31,6 @@ def main():
     summary = Path(mkdtemp(prefix="dcnn_", dir=root)) / "results.csv"
     print(f"Sweep results: {summary}", flush=True)
     results = []
-    radius = None
     with summary.open("w", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=[
             "learning_rate", "validation_loss", "validation_accuracy", "validation_macro_f1",
@@ -42,10 +41,8 @@ def main():
             torch.manual_seed(args.seed)
             config = dcnn_config(normalize=args.normalize, scramble=True)
             config.learning_rate = rate
-            config.global_radius = radius
             config.oom_retry_enabled = False  # Keep batch size fixed across trials.
             result = train_model(config, f"DCNN_lr_{rate}", validation_only=True)
-            radius = config.global_radius
             validation = result["validation_at_best_loss"]
             row = dict(learning_rate=rate, validation_loss=result["best_validation_loss"],
                        validation_accuracy=validation["accuracy"], validation_macro_f1=validation["macro_f1"],

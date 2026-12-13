@@ -65,10 +65,10 @@ def calculate_fpr_multiclass(conf_matrix):
     return macro_fpr
 
 def _prepare_evaluation_batch(prepare_batch, data, device, scramble, batch_index):
-    if scramble:
+    if scramble and "transforms" not in data:
         # Reuse the same poses across evaluations with the same batch layout.
         return prepare_batch(data, device, scramble=True, seed=42 + batch_index)
-    return prepare_batch(data, device, scramble=False)
+    return prepare_batch(data, device, scramble=scramble)
 
 
 def calculate_statistics(

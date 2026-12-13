@@ -8,17 +8,17 @@ from src.config.training_config import TrainingConfig
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--normalize", action=argparse.BooleanOptionalAction, default=True,
-                        help="Apply isotropic scaling after positioning.")
+                        help="Standardize XYZ using training channel statistics.")
     parser.add_argument("--scramble", action=argparse.BooleanOptionalAction, default=True,
                         help="Apply random rotation and translation to training frames.")
-    parser.add_argument("--scramble-eval", action="store_true",
-                        help="Also scramble validation and test frames.")
+    parser.add_argument("--scramble-eval", action=argparse.BooleanOptionalAction,
+                        help="Scramble evaluation frames (defaults to the training setting).")
     args = parser.parse_args()
 
     config_scnn = TrainingConfig(
         normalize=args.normalize,
         scramble=args.scramble,
-        scramble_eval=args.scramble_eval,
+        scramble_eval=args.scramble if args.scramble_eval is None else args.scramble_eval,
         model_class=SCNN,
         model_args={
             "input_size": 168,
