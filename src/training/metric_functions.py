@@ -64,6 +64,13 @@ def calculate_fpr_multiclass(conf_matrix):
 
     return macro_fpr
 
+def _prepare_evaluation_batch(prepare_batch, data, device, scramble, batch_index):
+    if scramble:
+        # Reuse the same poses across evaluations with the same batch layout.
+        return prepare_batch(data, device, scramble=True, seed=42 + batch_index)
+    return prepare_batch(data, device, scramble=False)
+
+
 def calculate_statistics(
     model,
     dataloader,
@@ -74,6 +81,7 @@ def calculate_statistics(
     batch_preparation_fn=prepare_model_batch,
     split_name: str = "evaluation",
     log_every_n_batches: int = 100,
+    scramble: bool = False,
 ) -> dict[str, float]:
     """Calculate specified statistics for a model on a given dataloader. Loop over the dataloader and compute the specified statistics for each batch, then average them over the entire dataloader.
     Args:
@@ -119,7 +127,9 @@ def calculate_statistics(
                 break
             prep_start = perf_counter()
             interval_wait += prep_start - wait_start
-            images, labels = batch_preparation_fn(data, device, scramble=False)
+            images, labels = _prepare_evaluation_batch(
+                batch_preparation_fn, data, device, scramble, num_batches
+            )
             compute_start = perf_counter()
             interval_prep += compute_start - prep_start
 
@@ -196,6 +206,7 @@ def calculate_accuracy_and_loss(
     device,
     max_batches: int | None = None,
     batch_preparation_fn=prepare_model_batch,
+    scramble: bool = False,
 ):
     correct = 0
     total = 0
@@ -210,7 +221,9 @@ def calculate_accuracy_and_loss(
         for batch_idx, data in enumerate(dataloader):
             if max_batches is not None and batch_idx >= max_batches:
                 break
-            images, labels = batch_preparation_fn(data, device, scramble=False)
+            images, labels = _prepare_evaluation_batch(
+                batch_preparation_fn, data, device, scramble, batch_idx
+            )
 
             outputs = model(images)
             loss = criterion(outputs, labels)
