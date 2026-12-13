@@ -18,6 +18,7 @@ def model_testing(
     split_name="test",
     batch_preparation_fn=None,
     log_every_n_batches=100,
+    scramble=False,
 ):
     """Test a model on a given test loader and compute various statistics.
     Args:
@@ -40,7 +41,9 @@ def model_testing(
         batch_preparation_fn=batch_preparation_fn,
         split_name=split_name,
         log_every_n_batches=log_every_n_batches,
+        scramble=scramble,
     )
+    statistics["scramble"] = scramble
     labelencoder = LabelEncoder()
     label_classes = labelencoder.get_classes()
     get_logger().info(

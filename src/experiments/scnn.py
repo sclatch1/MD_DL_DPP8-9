@@ -11,11 +11,14 @@ if __name__ == "__main__":
                         help="Apply isotropic scaling after positioning.")
     parser.add_argument("--scramble", action=argparse.BooleanOptionalAction, default=True,
                         help="Apply random rotation and translation to training frames.")
+    parser.add_argument("--scramble-eval", action="store_true",
+                        help="Also scramble validation and test frames.")
     args = parser.parse_args()
 
     config_scnn = TrainingConfig(
         normalize=args.normalize,
         scramble=args.scramble,
+        scramble_eval=args.scramble_eval,
         model_class=SCNN,
         model_args={
             "input_size": 168,

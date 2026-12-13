@@ -7,10 +7,11 @@ from src.models.DCNN import DCNN
 from src.training.training_setup import train_model
 
 
-def dcnn_config(*, normalize, scramble, legacy_rgb_normalization=False):
+def dcnn_config(*, normalize, scramble, legacy_rgb_normalization=False, scramble_eval=False):
     return TrainingConfig(
         normalize=normalize,
         scramble=scramble,
+        scramble_eval=scramble_eval,
         legacy_rgb_normalization=legacy_rgb_normalization,
         model_class=DCNN,
         model_args={
@@ -39,6 +40,8 @@ if __name__ == "__main__":
                         help="Apply isotropic scaling after positioning.")
     parser.add_argument("--scramble", action=argparse.BooleanOptionalAction, default=True,
                         help="Apply random rotation and translation to training frames.")
+    parser.add_argument("--scramble-eval", action="store_true",
+                        help="Also scramble validation and test frames.")
     parser.add_argument("--legacy-rgb-normalization", action="store_true",
                         help="Use the former per-frame XYZ min/max scaling, with no pre-scramble centering.")
     args = parser.parse_args()
@@ -46,4 +49,5 @@ if __name__ == "__main__":
         parser.error("--legacy-rgb-normalization always normalizes; do not combine it with --no-normalize")
 
     train_model(dcnn_config(normalize=args.normalize, scramble=args.scramble,
-                            legacy_rgb_normalization=args.legacy_rgb_normalization), "DCNN")
+                            legacy_rgb_normalization=args.legacy_rgb_normalization,
+                            scramble_eval=args.scramble_eval), "DCNN")

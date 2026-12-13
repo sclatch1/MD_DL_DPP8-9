@@ -88,6 +88,7 @@ class TrainingConfig:
 
     # Randomly rotate and translate training frames.
     scramble: bool = True
+    scramble_eval: bool = False
 
     def configure_batch_preparation(self, prepare_batch):
         if self.legacy_rgb_normalization:

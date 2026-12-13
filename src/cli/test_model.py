@@ -45,7 +45,7 @@ def _build_parser() -> argparse.ArgumentParser:
 	parser.add_argument(
 		"--output-dir",
 		default=None,
-		help="Directory where confusion_matrix.png will be saved. Defaults to 'checkpoint_dir/test_results/split'.",
+		help="Results directory. Defaults to test_results or test_results_scrambled next to the checkpoint.",
 	)
 	parser.add_argument(
 		"--splits",
@@ -70,6 +70,8 @@ def _build_parser() -> argparse.ArgumentParser:
 	parser.add_argument("--batch-size", type=int, default=None, help="Override evaluation batch size.")
 	parser.add_argument("--num-cpus", type=int, default=None, help="Override dataloader worker count.")
 	parser.add_argument("--max-batches", type=int, default=None, help="Cap number of test batches.")
+	parser.add_argument("--scramble-eval", action=argparse.BooleanOptionalAction, default=None,
+	                    help="Override the checkpoint's evaluation scrambling setting for the selected splits.")
 
 	parser.add_argument(
 		"--device",
@@ -117,8 +119,11 @@ def test_model() -> None:
 		config.batch_size = args.batch_size
 	if args.num_cpus is not None:
 		config.num_cpus = args.num_cpus
+	if args.scramble_eval is not None:
+		config.scramble_eval = args.scramble_eval
 	if args.output_dir is None:
-		args.output_dir = os.path.dirname(checkpoint_path) + f"/test_results/"
+		results_dir = "test_results_scrambled" if config.scramble_eval else "test_results"
+		args.output_dir = os.path.join(checkpoint_dir, results_dir)
 	if args.device == "auto":
 		device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 	else:
@@ -135,12 +140,15 @@ def test_model() -> None:
 		model_args=config.model_args,
 	)
 	criterion = config.criterion() if config.criterion else torch.nn.CrossEntropyLoss()
-	batch_preparation_fn = _resolve_batch_preparation_fn(config, model_name)
+	batch_preparation_fn = config.configure_batch_preparation(
+		_resolve_batch_preparation_fn(config, model_name)
+	)
 	test_loaders = _build_test_dataloader(config, splits=args.splits )
 	logging.info(f"Evaluating checkpoint: {checkpoint_path}")
 	logging.info(f"Model: {model_name} with args={config.model_args}")
 	logging.info(f"Batch size: {config.batch_size}, num_cpus: {config.num_cpus}")
 	logging.info(f"Device: {device}")
+	logging.info(f"Evaluation scrambling: {config.scramble_eval}")
 
 
 	for split in args.splits:
@@ -160,6 +168,7 @@ def test_model() -> None:
 			split_name=split,
 			batch_preparation_fn=batch_preparation_fn,
 			log_every_n_batches=config.log_every_n_batches,
+			scramble=config.scramble_eval,
 		)
 
 	logging.info(f"Testing complete. output saved to {args.output_dir}")

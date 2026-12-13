@@ -30,6 +30,7 @@ def training_loop(
     minimum_delta=0.001,
     time_limit=None,
     scramble=True,
+    scramble_eval=False,
 ):
     # Set up device and AMP settings
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -173,6 +174,7 @@ def training_loop(
                     device,
                     max_batches=validation_max_batches,
                     batch_preparation_fn=batch_preparation_fn,
+                    scramble=scramble_eval,
                 )
             except RuntimeError as exc:
                 if "DataLoader worker" in str(exc):

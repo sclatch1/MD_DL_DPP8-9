@@ -178,6 +178,7 @@ def train_model(config: TrainingConfig, model_name: str, *, validation_only=Fals
                     patience=config.patience,
                     minimum_delta=config.minimum_delta,
                     scramble=config.scramble,
+                    scramble_eval=config.scramble_eval,
                     time_limit=config.time_limit
                 )
                 # After training, restore the model state to the best checkpoint for testing and saving results
@@ -188,6 +189,7 @@ def train_model(config: TrainingConfig, model_name: str, *, validation_only=Fals
                         batch_preparation_fn=batch_preparation_fn, split_name="validation",
                         statistics_to_compute=["accuracy", "macro_f1"],
                         max_batches=config.validation_max_batches,
+                        scramble=config.scramble_eval,
                     )
                 else:
                     model_testing(
@@ -199,6 +201,7 @@ def train_model(config: TrainingConfig, model_name: str, *, validation_only=Fals
                         output_dir=run_dir,
                         max_batches=config.test_max_batches,
                         log_every_n_batches=config.log_every_n_batches,
+                        scramble=config.scramble_eval,
                     )
                 # Save the model and metrics after training and testing
                 save_results(model_state_dict, run_dir, model_name, metrics)
