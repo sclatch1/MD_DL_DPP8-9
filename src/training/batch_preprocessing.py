@@ -13,6 +13,7 @@ from src.training.LabelEncoder import LabelEncoder
 
 label_encoder = LabelEncoder()
 TRANSLATION_LIMIT = 70.0
+REFERENCE_TRANSLATION_RADIUS = 45.0
 TARGET_SIZE = 168
 TARGET_PIXELS = TARGET_SIZE * TARGET_SIZE
 
@@ -103,21 +104,17 @@ def _rodrigues_rotation_matrix(vector, random_vector, device):
     return torch.eye(3, dtype=vector.dtype, device=device) + s * kmat + (1.0 - c) * kmat_sq
 
 
-def _scramble_in_place(coords, num_atoms, diameter=2 * TRANSLATION_LIMIT, seed=None):
-    """Randomly rotate and translate valid atoms while leaving padding unchanged."""
-    # Keep valid atoms together, then randomize orientation and position in a bounded volume.
-    radius = diameter / 2.0
+def rotate_coordinates(coords, num_atoms, *, generator=None):
+    """Rotate valid atoms so the first-atom axis points in a random direction."""
     device = coords.device
     batch_size, seq_len, _ = coords.shape
-    generator = _make_generator(seed, device)
     rand_kwargs = dict(device=device, dtype=coords.dtype)
     if generator is not None:
         rand_kwargs["generator"] = generator
 
     n_real = num_atoms.to(device=device, dtype=torch.long).clamp(min=1, max=seq_len)
     atom_idx = torch.arange(seq_len, device=device).unsqueeze(0)
-    valid_mask = atom_idx < n_real.unsqueeze(1)
-    valid_mask_3d = valid_mask.unsqueeze(-1)
+    valid_mask = (atom_idx < n_real.unsqueeze(1)).unsqueeze(-1)
 
     rotated = coords
     if seq_len >= 2:
@@ -156,16 +153,46 @@ def _scramble_in_place(coords, num_atoms, diameter=2 * TRANSLATION_LIMIT, seed=N
 
             # Rotate only the real atoms; padded positions stay untouched.
             rotated = torch.bmm(coords, rotation.transpose(1, 2))
-            rotated = torch.where(valid_mask_3d, rotated, coords)
+            rotated = torch.where(valid_mask, rotated, coords)
 
-    # Place the geometric centroid at the sampled translation.
-    random_points = (torch.rand(batch_size, 3, **rand_kwargs) * 2.0 - 1.0) * radius
+    return rotated
+
+
+def translate_coordinates(coords, num_atoms, *, radius=REFERENCE_TRANSLATION_RADIUS,
+                          sphere=True, generator=None):
+    """Place each valid-atom centroid at a random point inside a sphere or cube."""
+    if not math.isfinite(radius) or radius < 0:
+        raise ValueError("translation radius must be finite and nonnegative")
+    batch_size, seq_len, _ = coords.shape
+    rand_kwargs = dict(device=coords.device, dtype=coords.dtype)
+    if generator is not None:
+        rand_kwargs["generator"] = generator
+    n_real = num_atoms.to(device=coords.device, dtype=torch.long).clamp(min=1, max=seq_len)
+    valid_mask = (torch.arange(seq_len, device=coords.device).unsqueeze(0)
+                  < n_real.unsqueeze(1)).unsqueeze(-1)
+
+    if sphere:
+        # A uniform direction and the cube root of a uniform radius yield a
+        # uniform point in the ball, as in the reference rejection sampler.
+        directions = torch.randn(batch_size, 3, **rand_kwargs)
+        directions = directions / directions.norm(dim=1, keepdim=True).clamp_min(1e-8)
+        distances = torch.rand(batch_size, 1, **rand_kwargs).pow(1.0 / 3.0) * radius
+        random_points = directions * distances
+    else:
+        random_points = (torch.rand(batch_size, 3, **rand_kwargs) * 2.0 - 1.0) * radius
     denom = n_real.to(dtype=coords.dtype).unsqueeze(1)
-    com = (rotated * valid_mask_3d.to(dtype=coords.dtype)).sum(dim=1) / denom
+    com = (coords * valid_mask.to(dtype=coords.dtype)).sum(dim=1) / denom
     shifts = random_points - com
-    translated = rotated + shifts.unsqueeze(1)
+    translated = coords + shifts.unsqueeze(1)
+    return torch.where(valid_mask, translated, coords)
 
-    coords.copy_(torch.where(valid_mask_3d, translated, coords))
+
+def _scramble_in_place(coords, num_atoms, diameter=2 * TRANSLATION_LIMIT, seed=None):
+    """Preserve the previous cube-based scramble for legacy RGB experiments."""
+    generator = _make_generator(seed, coords.device)
+    rotated = rotate_coordinates(coords, num_atoms, generator=generator)
+    coords.copy_(translate_coordinates(rotated, num_atoms, radius=diameter / 2.0,
+                                       sphere=False, generator=generator))
 
 
 def _atom_mask(coords, num_atoms):
@@ -181,12 +208,21 @@ def _center_coordinates(coords, num_atoms):
     return centered
 
 
+def apply_transformation(coords, num_atoms, *, seed=None,
+                         translation_radius=REFERENCE_TRANSLATION_RADIUS):
+    """Center, rotate, then translate inside the reference radius-45 sphere."""
+    generator = _make_generator(seed, coords.device)
+    centered = _center_coordinates(coords, num_atoms)
+    rotated = rotate_coordinates(centered, num_atoms, generator=generator)
+    return translate_coordinates(rotated, num_atoms, radius=translation_radius,
+                                 generator=generator)
+
+
 def _position_coordinates(coords, num_atoms, scramble, seed):
     # Evaluation uses the same reference origin with zero translation.
-    centered = _center_coordinates(coords, num_atoms)
     if scramble:
-        _scramble_in_place(centered, num_atoms, seed=seed)
-    return centered
+        return apply_transformation(coords, num_atoms, seed=seed)
+    return _center_coordinates(coords, num_atoms)
 
 
 def _radius(centered):
