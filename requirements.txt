@@ -8,3 +8,4 @@ fvcore
 scikit-learn
 biopython
 captum
+optuna>=4,<5
