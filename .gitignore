@@ -286,5 +286,8 @@ output/
 .docenv/share/man/man1/ttx.1
 
 
+
 # mac
 .DS_Store
+
+/tests
