@@ -12,7 +12,7 @@ import torch
 from src.training.LabelEncoder import LabelEncoder
 
 label_encoder = LabelEncoder()
-REFERENCE_TRANSLATION_RADIUS = 45.0
+REFERENCE_TRANSLATION_RADIUS = 70.0  # Translation sphere diameter: 140 coordinate units.
 TARGET_SIZE = 168
 TARGET_PIXELS = TARGET_SIZE * TARGET_SIZE
 
