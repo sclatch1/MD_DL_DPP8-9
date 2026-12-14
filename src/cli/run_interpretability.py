@@ -1,14 +1,13 @@
 """Saliency maps, independent layer checks, and mean/std summaries in one run.
 
 Example: python3 -m src.cli.run_interpretability --model scnn --splits train val test
-DCNN resets the stem, both convolutions in the first and earlier middle layers,
-the final conv1 per block, and each transition convolution independently.
+DCNN resets the stem, both convolutions in the earlier middle layer of each
+dense block, and each transition convolution independently.
 Use --layers to override the selection, for example --layers features.0 classifier.
 """
 
 import argparse
 import copy
-import csv
 import json
 import math
 import re
@@ -19,8 +18,8 @@ from pathlib import Path
 import torch
 
 from src.interpretability import layer_randomization as ir
-from src.interpretability.adebayo_metrics import METRIC_SETTINGS, METRICS
-from src.interpretability.plot_sanity import plot_sanity
+from src.interpretability.adebayo_metrics import METRIC_SETTINGS
+from src.interpretability.results import save_maps, save_rows
 from src.interpretability.sanity_config import (
     DEFAULT_IG_BATCH_SIZE,
     DEFAULT_IG_STEPS,
@@ -45,33 +44,12 @@ SAMPLE_FIELDS = (
     'label',
     'num_atoms',
 )
-METRIC_FIELDS = (
-    *SAMPLE_FIELDS,
-    'layer',
-    'seed',
-    'method',
-    'target',
-    'trained_prediction',
-    'randomized_prediction',
-    'trained_target_logit',
-    'randomized_target_logit',
-    'ig_abs_delta',
-    *METRICS,
-)
-
-
-def _write_csv(path, rows):
-    """Write summary dictionaries as CSV."""
-    with path.open('w', newline='') as handle:
-        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
-        writer.writeheader()
-        writer.writerows(rows)
 
 
 def _save_summaries(output_dir, summary, per_seed):
     """Report pooled observations, individual seeds and equally weighted seed means."""
     rows = summary.rows()
-    _write_csv(output_dir / 'summary.csv', rows)
+    save_rows(output_dir / 'summary.safetensors', rows)
     seed_rows, seed_summary = [], ir.MetricSummary()
     for seed, accumulator in per_seed.items():
         for row in accumulator.rows():
@@ -81,9 +59,8 @@ def _save_summaries(output_dir, summary, per_seed):
                 row['method'],
                 {row['metric']: row['mean'] if row['mean'] is not None else float('nan')},
             )
-    _write_csv(output_dir / 'per_seed_summary.csv', seed_rows)
-    _write_csv(output_dir / 'seed_means_summary.csv', seed_summary.rows())
-    plot_sanity(output_dir / 'seed_means_summary.csv')
+    save_rows(output_dir / 'per_seed_summary.safetensors', seed_rows)
+    save_rows(output_dir / 'seed_means_summary.safetensors', seed_summary.rows())
     return rows
 
 
@@ -116,6 +93,7 @@ def run_independent_randomization(
     output_dir,
     *,
     layers=None,
+    methods=METHODS,
     seeds=DEFAULT_SEEDS,
     steps=DEFAULT_IG_STEPS,
     ig_batch_size=DEFAULT_IG_BATCH_SIZE,
@@ -127,10 +105,10 @@ def run_independent_randomization(
 ):
     """Compute each trained map once, then compare independent layer resets.
 
-    summary.csv pools sample/seed pairs. per_seed_summary.csv averages samples
-    per seed; seed_means_summary.csv reports mean/SD across those seed means.
+    summary.safetensors pools sample/seed pairs. per_seed_summary.safetensors averages samples
+    per seed; seed_means_summary.safetensors reports mean/SD across those seed means.
     SD is descriptive: correlated MD frames are not independent observations.
-    Optionally save reference maps/previews and randomized raw maps.
+    Save raw maps and one score table per sample.
     """
     if layers is None:
         layers = ir.default_layers(model)
@@ -146,11 +124,12 @@ def run_independent_randomization(
     settings = dict(
         layers=layers,
         seeds=seeds,
-        methods=METHODS,
+        methods=methods,
         target=target,
         steps=steps,
         ig_batch_size=ig_batch_size,
         perturbations=perturbations,
+        save_attributions=save_attributions,
         baseline='zero',
         initialization=(
             'DCNN: Kaiming normal convolutions, default linear weights, zero bias'
@@ -169,55 +148,41 @@ def run_independent_randomization(
         saliency_output_dir.mkdir(parents=True, exist_ok=False)
     reference = copy.deepcopy(model).eval()
     device = next(reference.parameters()).device
-    options = dict(steps=steps, perturbations=perturbations, ig_batch_size=ig_batch_size)
+    options = dict(methods=methods, steps=steps, perturbations=perturbations, ig_batch_size=ig_batch_size)
     summary = ir.MetricSummary()
     per_seed = {seed: ir.MetricSummary() for seed in seeds}
     count = 0
 
-    with (output_dir / 'metrics.csv').open('w', newline='') as handle:
-        writer = csv.DictWriter(handle, fieldnames=METRIC_FIELDS)
-        writer.writeheader()
-        for sample_id, sample in enumerate(samples):
-            x = sample['images'].to(device)
-            print(f'Sample {sample_id}: trained reference', flush=True)
-            original = ir.explain(reference, x, target, **options)
-            name = f'sample_{sample_id:08d}'
-            previews = saliency_output_dir / 'png' / name if saliency_output_dir else None
-            if previews:
-                torch.save(dict(sample, **original.payload()), saliency_output_dir / f'{name}.pt')
-                ir.save_pngs(sample, original.maps, previews)
-            if save_attributions:
-                sample_dir = output_dir / name
-                sample_dir.mkdir()
-                torch.save(dict(sample, **original.payload()), sample_dir / 'trained.pt')
+    for sample_id, sample in enumerate(samples):
+        x = sample['images'].to(device)
+        print(f'Sample {sample_id}: trained reference', flush=True)
+        original = ir.explain(reference, x, target, **options)
+        name = f'sample_{sample_id:08d}'
+        sample_dir = output_dir / name
+        sample_dir.mkdir()
+        trained = (saliency_output_dir / f'{name}.safetensors' if saliency_output_dir
+                   else sample_dir / 'trained.safetensors')
+        save_maps(trained, original, **sample)
+        rows = []
 
-            comparisons = ir.independent_resets(reference, x, original, layers, seeds, **options)
-            for layer, seed, changed in comparisons:
-                if layer != 'original' and previews:
-                    ir.save_pngs(
-                        sample, changed.maps, previews / f'seed_{seed}' / layer, save_input=False
-                    )
-                if layer != 'original' and save_attributions:
-                    torch.save(
-                        dict(layer=layer, seed=seed, **changed.payload()),
-                        sample_dir / f'{layer}_seed_{seed}.pt',
-                    )
+        comparisons = ir.independent_resets(reference, x, original, layers, seeds, **options)
+        for layer, seed, changed in comparisons:
+            if layer != 'original' and save_attributions:
+                save_maps(sample_dir / f'{layer}_seed_{seed}.safetensors',
+                          changed, layer=layer, seed=seed)
 
-                scores = ir.compare_explanations(original, changed, sample['num_atoms'])
-                for method, metrics in scores.items():
-                    summary.add(layer, method, metrics)
-                    per_seed[seed].add(layer, method, metrics)
-                    row = _metric_row(
-                        sample, sample_id, layer, seed, method, original, changed, metrics
-                    )
-                    writer.writerow(row)
-                handle.flush()
-                del changed
+            scores = ir.compare_explanations(original, changed, sample['num_atoms'])
+            for method, metrics in scores.items():
+                summary.add(layer, method, metrics)
+                per_seed[seed].add(layer, method, metrics)
+                row = _metric_row(
+                    sample, sample_id, layer, seed, method, original, changed, metrics
+                )
+                rows.append(row)
+            del changed
 
-            if previews:
-                for seed in seeds:
-                    ir.save_comparisons(previews, layers, seed)
-            count += 1
+        save_rows(sample_dir / 'metrics.safetensors', rows)
+        count += 1
     if not count:
         raise ValueError('No samples; run is incomplete')
     rows = _save_summaries(output_dir, summary, per_seed)
@@ -226,7 +191,7 @@ def run_independent_randomization(
             dict(
                 samples=count,
                 randomized_models_per_sample=len(layers) * len(seeds),
-                metric_rows=count * (len(layers) + 1) * len(seeds) * len(METHODS),
+                metric_rows=count * (len(layers) + 1) * len(seeds) * len(methods),
             )
         )
     )
@@ -245,12 +210,13 @@ def latest_checkpoint(models_dir):
     return max(checkpoints, key=lambda p: p.stat().st_mtime)
 
 
-def build_parser():
-    parser = argparse.ArgumentParser(description=__doc__)
+def common_parser(description, *, split, limit):
+    parser = argparse.ArgumentParser(description=description)
+    parser.set_defaults(methods=METHODS)
     parser.add_argument('--model', choices=('scnn', 'dcnn'), required=True)
-    parser.add_argument('--splits', nargs='+', choices=ir.SUPPORTED_SPLITS, default=['train'])
+    parser.add_argument('--splits', nargs='+', choices=ir.SUPPORTED_SPLITS, default=[split])
     parser.add_argument(
-        '--limit', type=int, default=3, help='First N frames per split (default: 3; 0: all)'
+        '--limit', type=int, default=limit, help='First N frames per split (default: %(default)s; 0: all)'
     )
     parser.add_argument('--image-dir', type=Path, default=ROOT / 'dataset/images')
     parser.add_argument(
@@ -272,13 +238,18 @@ def build_parser():
         default=DEFAULT_TARGET,
         help='Explain this class for every frame (default: each trained prediction)',
     )
+    parser.add_argument('--device', default=ir.DEFAULT_DEVICE)
+    return parser
+
+
+def build_parser():
+    parser = common_parser(__doc__, split='train', limit=3)
     parser.add_argument(
         '--save-attributions',
-        action='store_true',
+        action=argparse.BooleanOptionalAction,
         default=DEFAULT_SAVE_ATTRIBUTIONS,
-        help='Also save trained and randomized attribution tensors under sanity_checks',
+        help='Save randomized maps (enabled by default)',
     )
-    parser.add_argument('--device', default=ir.DEFAULT_DEVICE)
     return parser
 
 
@@ -287,27 +258,33 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.limit < 0:
         parser.error('--limit must be zero or positive')
+    run_pipeline(args, ir.load_images)
+
+
+def run_pipeline(args, load_samples):
+    """Stream each split through the same reference and independent reset loop."""
     checkpoint = args.checkpoint or latest_checkpoint(ROOT / 'output/models' / args.model.upper())
     model = ir.load_model(checkpoint, args.device)
     if type(model).__name__.lower() != args.model:
-        parser.error('Checkpoint architecture does not match --model')
+        raise ValueError('Checkpoint architecture does not match --model')
     layers = args.layers or ir.default_layers(model)
     output = (
         args.output_dir
-        or ROOT / 'output/interpretability' / f'{args.model}_{datetime.now():%Y%m%d-%H%M%S}'
+        or ROOT / 'output/interpretability' / f'{args.model}_{datetime.now():%Y%m%d-%H%M%S-%f}'
     )
     output.mkdir(parents=True, exist_ok=False)
     print(f'Checkpoint: {checkpoint}\nOutput: {output}\nLayers: {len(layers)}', flush=True)
     torch.manual_seed(ir.DEFAULT_SEED)
     for split in dict.fromkeys(args.splits):
         print(f'{split}: saliency maps → layer checks → metric summaries', flush=True)
-        samples = islice(ir.load_images(args.image_dir, split), args.limit or None)
+        samples = islice(load_samples(args.image_dir, split), args.limit or None)
 
         run_independent_randomization(
             model,
             samples,
             output / split / 'sanity_checks',
             layers=layers,
+            methods=args.methods,
             seeds=args.seeds,
             steps=args.steps,
             ig_batch_size=args.ig_batch_size,
@@ -321,6 +298,8 @@ def main(argv=None):
                 image_dir=str(args.image_dir.resolve()),
                 split=split,
                 limit=args.limit,
+                shard_start=getattr(args, "shard_start", None),
+                shard_end=getattr(args, "shard_end", None),
             ),
         )
     (output / 'COMPLETED.json').write_text(json.dumps(dict(splits=args.splits)))

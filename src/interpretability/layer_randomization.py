@@ -75,6 +75,7 @@ def load_images(directory, split=DEFAULT_SPLIT):
         with safe_open(str(path), framework='pt', device='cpu') as f:
             metadata = f.metadata() or {}
             source = metadata.get('source_shard', str(path))
+            normalize = metadata.get('normalize', 'true') != 'false'
             if not any(p == split or p.startswith(f'{split}_shard_') for p in Path(source).parts):
                 continue
             if not {'images', 'labels', 'num_atoms'}.issubset(f.keys()):
@@ -92,18 +93,16 @@ def load_images(directory, split=DEFAULT_SPLIT):
                 x = f.get_slice('images')[i : i + 1].clone().contiguous()
                 label = int(f.get_slice('labels')[i : i + 1].item())
                 n = int(f.get_slice('num_atoms')[i : i + 1].item())
-                if (
-                    x.dtype != torch.float32
-                    or not torch.isfinite(x).all()
-                    or x.min() < 0
-                    or x.max() > 1
-                ):
-                    raise ValueError(f'{path}: expected finite float32 images in [0, 1]')
+                if x.dtype != torch.float32 or not torch.isfinite(x).all():
+                    raise ValueError(f'{path}: expected finite float32 images')
+                if normalize and 'channel_stats' not in metadata and metadata.get('global_radius', 'None') == 'None' and (x.min() < 0 or x.max() > 1):
+                    raise ValueError(f'{path}: expected normalized images in [0, 1]')
                 if not 0 < n <= MAX_ATOMS or torch.count_nonzero(x.flatten(2)[:, :, n:]):
                     raise ValueError(f'{path}: invalid atom count or padding')
                 count += 1
                 yield dict(
                     images=x,
+                    normalize=normalize,
                     label=label,
                     num_atoms=n,
                     tensor_file=str(path.resolve()),
@@ -116,39 +115,35 @@ def load_images(directory, split=DEFAULT_SPLIT):
         raise ValueError(f'No {split} images found in {directory}')
 
 
-def run_methods(model, x, target, steps, perturbations, ig_batch_size=DEFAULT_IG_BATCH_SIZE):
+def run_methods(model, x, target, steps, perturbations, ig_batch_size=DEFAULT_IG_BATCH_SIZE,
+                methods=METHODS):
     """Compute signed attributions for one fixed target; return raw CPU tensors."""
     model.eval()
-    print('  Integrated Gradients', flush=True)
-    ig, delta = IntegratedGradients(model).attribute(
-        x.detach(),
-        target=target,
-        baselines=torch.zeros_like(x),
-        n_steps=steps,
-        internal_batch_size=ig_batch_size,
-        return_convergence_delta=True,
-    )
-    print('  Saliency', flush=True)
-    saliency = Saliency(model).attribute(
-        x.detach().requires_grad_(True), target=target, abs=SALIENCY_ABS_VALUES
-    )
-    print('  Occlusion', flush=True)
-    with torch.no_grad():
-        occlusion = Occlusion(model).attribute(
-            x.detach(),
-            target=target,
-            baselines=0,
-            sliding_window_shapes=OCCLUSION_WINDOW,
-            strides=(1, OCCLUSION_SHIFT_SIZE, OCCLUSION_SHIFT_SIZE),
-            perturbations_per_eval=perturbations,
+    results = {}
+    if 'integrated_gradients' in methods:
+        ig, delta = IntegratedGradients(model).attribute(
+            x.detach(), target=target, baselines=torch.zeros_like(x),
+            n_steps=steps, internal_batch_size=ig_batch_size, return_convergence_delta=True,
         )
-    results = dict(
-        integrated_gradients=ig.detach().cpu(),
-        ig_convergence_delta=delta.detach().cpu(),
-        saliency=saliency.detach().cpu(),
-        occlusion=occlusion.detach().cpu(),
-    )
-    for name in METHODS:
+        results['integrated_gradients'] = ig.detach().cpu()
+        results['ig_convergence_delta'] = delta.detach().cpu()
+
+    if 'saliency' in methods:
+        saliency = Saliency(model).attribute(
+            x.detach().requires_grad_(True), target=target, abs=SALIENCY_ABS_VALUES
+        )
+        results['saliency'] = saliency.detach().cpu()
+
+    if 'occlusion' in methods:
+        with torch.no_grad():
+            results['occlusion'] = Occlusion(model).attribute(
+                x.detach(), target=target, baselines=0,
+                sliding_window_shapes=OCCLUSION_WINDOW,
+                strides=(1, OCCLUSION_SHIFT_SIZE, OCCLUSION_SHIFT_SIZE),
+                perturbations_per_eval=perturbations,
+            ).cpu()
+
+    for name in methods:
         if results[name].shape != x.shape or not torch.isfinite(results[name]).all():
             raise ValueError(f'{name}: invalid attribution output')
     return results
@@ -177,11 +172,9 @@ def default_layers(model):
     for name, block in model.features.named_children():
         prefix = f'features.{name}'
         if name.startswith('denseblock'):
-            last = len(block.layers) - 1
-            for index in sorted({0, last // 2} - {last}):
-                for conv in ('conv1', 'conv2'):
-                    names.append(f'{prefix}.layers.{index}.{conv}')
-            names.append(f'{prefix}.layers.{last}.conv1')
+            middle = (len(block.layers) - 1) // 2
+            for conv in ('conv1', 'conv2'):
+                names.append(f'{prefix}.layers.{middle}.{conv}')
         elif name.startswith('transition'):
             names.append(f'{prefix}.conv')
     return tuple(dict.fromkeys(names))
@@ -221,17 +214,15 @@ def save_pngs(sample, results, directory, *, save_input=True):
     """Save previews using absolute channel sums; hide padding and scale each map separately."""
     directory.mkdir(parents=True, exist_ok=False)
     if save_input:
-        pixels = (
-            sample['images'][0]
-            .detach()
-            .cpu()
-            .permute(1, 2, 0)
-            .clamp(0, 1)
-            .mul(255)
-            .round()
-            .to(torch.uint8)
-            .numpy()
-        )
+        image = sample['images'][0].detach().cpu().permute(1, 2, 0).contiguous()
+        if not sample.get('normalize', True):
+            # Scale a preview copy using valid atoms so raw model inputs stay intact.
+            image = image.clone()
+            atoms = image.view(-1, 3)[:sample['num_atoms']]
+            centered = atoms - atoms.mean(dim=0)
+            radius = centered.norm(dim=1).max().clamp_min(1e-8)
+            atoms.copy_((centered / radius + 1) * 0.5)
+        pixels = image.clamp(0, 1).mul(255).round().to(torch.uint8).numpy()
         Image.fromarray(pixels).save(directory / 'input.png')
     scales = {}
     for method in METHODS:
@@ -322,7 +313,7 @@ class MetricSummary:
 
 @dataclass
 class Explanation:
-    """One prediction and the three attribution maps for a single fixed class."""
+    """One prediction and selected attribution maps for a single fixed class."""
 
     logits: torch.Tensor
     target: int
@@ -349,6 +340,7 @@ def explain(
     steps=DEFAULT_IG_STEPS,
     perturbations=DEFAULT_PERTURBATIONS,
     ig_batch_size=DEFAULT_IG_BATCH_SIZE,
+    methods=METHODS,
 ):
     """Use the predicted class for the reference, then pass that target to every reset."""
     model.eval()
@@ -357,7 +349,7 @@ def explain(
     target = int(logits.argmax(1).item()) if target is None else int(target)
     if not 0 <= target < logits.shape[1]:
         raise ValueError('Target is outside the model class range')
-    maps = run_methods(model, x, target, steps, perturbations, ig_batch_size)
+    maps = run_methods(model, x, target, steps, perturbations, ig_batch_size, methods)
     return Explanation(logits, target, maps)
 
 
@@ -367,7 +359,7 @@ def compare_explanations(original, changed, num_atoms):
         raise ValueError('Both explanations must use the same target class')
     return {
         method: similarity_metrics(original.maps[method], changed.maps[method], num_atoms)
-        for method in METHODS
+        for method in METHODS if method in original.maps
     }
 
 
