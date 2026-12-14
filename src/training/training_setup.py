@@ -1,6 +1,8 @@
 from src.training.batch_preprocessing import compute_training_channel_stats
 import os
 import gc
+import random
+import numpy as np
 from datetime import datetime
 import torch
 from dotenv import load_dotenv
@@ -91,6 +93,13 @@ def initialize_run_directory(model_name):
     return model_dir
     
 
+def seed_training(seed: int):
+    """Restart training RNGs before model initialisation, including on OOM retries."""
+    random.seed(seed)
+    np.random.seed(seed % 2**32)
+    torch.manual_seed(seed)
+
+
 def train_model(config: TrainingConfig, model_name: str, *, validation_only=False, test_splits=("test",)):
     """Main training function - single entry point for all models"""
     load_dotenv() # Load environment variables from .env file
@@ -117,6 +126,8 @@ def train_model(config: TrainingConfig, model_name: str, *, validation_only=Fals
             dataloaders = None
             try:
                 # Initialize model and data for this attempt (batch size may change after OOM).
+                if config.seed is not None:
+                    seed_training(config.seed)
                 model = config.model_class(**config.model_args)
                 dataloaders = initialize_dataloaders(
                     config, dotenv_manager=dotenv_manager, splits=["train", "val", *test_splits],

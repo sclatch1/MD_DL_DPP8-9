@@ -24,6 +24,24 @@ def _effective_worker_count(requested_cpus: int) -> int:
 # Define a type for the dataloader dict
 DataLoaderDict = dict[str, torch.utils.data.DataLoader]
 
+class ShuffledShardSampler(torch.utils.data.Sampler):
+    """Shuffle each epoch while keeping reads of the same shard together."""
+
+    def __init__(self, dataset, seed):
+        self.starts = [*dataset.shard_start_idx.values(), len(dataset)]
+        self.generator = torch.Generator().manual_seed(seed)
+
+    def __len__(self):
+        return self.starts[-1]
+
+    def __iter__(self):
+        order = torch.randperm(len(self.starts) - 1, generator=self.generator)
+        for shard in order.tolist():
+            start, end = self.starts[shard:shard + 2]
+            offsets = torch.randperm(end - start, generator=self.generator)
+            yield from (start + offsets).tolist()
+
+
 def initialize_dataloaders(config: TrainingConfig, dotenv_manager: dotenvManager= None, splits=None) -> DataLoaderDict:
     """Create one PyTorch dataloader per requested dataset split.
 
@@ -68,7 +86,10 @@ def initialize_dataloaders(config: TrainingConfig, dotenv_manager: dotenvManager
         logging.debug(f"Creating SafetensorsDataset for {split} split with batch size {config.batch_size} and num_workers {dataloader_workers}, fraction {config.dataset_size}...")
         ds = ShardedSafetensorsDataset(safetensors_directory, split, fraction=config.dataset_size)
         logging.info(f"\t\tCreating dataloader for {split} split with batch size {config.batch_size} and num_workers {dataloader_workers}...")
-        dataloader = torch.utils.data.DataLoader(dataset=ds, **dataloader_args)
+        sampler = None
+        if split == "train" and config.seed is not None:
+            sampler = ShuffledShardSampler(ds, config.seed)
+        dataloader = torch.utils.data.DataLoader(dataset=ds, sampler=sampler, **dataloader_args)
         dataloader_dict[split] = dataloader
 
     return dataloader_dict

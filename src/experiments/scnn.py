@@ -7,6 +7,7 @@ from src.training.training_setup import train_model
 from src.config.training_config import TrainingConfig
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
+    parser.add_argument("--seed", type=int, help="Seed training and shuffle frames within shuffled shards.")
     parser.add_argument("--normalize", action=argparse.BooleanOptionalAction, default=True,
                         help="Standardize XYZ using training channel statistics.")
     parser.add_argument("--scramble", action=argparse.BooleanOptionalAction, default=True,
@@ -20,6 +21,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     config_scnn = TrainingConfig(
+        seed=args.seed,
         normalize=args.normalize,
         scramble=args.scramble,
         rotate=args.rotate, translate=args.translate,

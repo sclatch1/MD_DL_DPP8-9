@@ -7,8 +7,9 @@ from src.models.DCNN import DCNN
 from src.training.training_setup import train_model
 
 
-def dcnn_config(*, normalize, scramble, scramble_eval=None, rotate=True, translate=True):
+def dcnn_config(*, normalize, scramble, scramble_eval=None, rotate=True, translate=True, seed=None):
     return TrainingConfig(
+        seed=seed,
         normalize=normalize,
         scramble=scramble,
         rotate=rotate, translate=translate,
@@ -36,6 +37,7 @@ if __name__ == "__main__":
     load_dotenv()
 
     parser = argparse.ArgumentParser()
+    parser.add_argument("--seed", type=int, help="Seed training and shuffle frames within shuffled shards.")
     parser.add_argument("--normalize", action=argparse.BooleanOptionalAction, default=True,
                         help="Standardize XYZ using training channel statistics.")
     parser.add_argument("--scramble", action=argparse.BooleanOptionalAction, default=True,
@@ -49,5 +51,5 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     train_model(dcnn_config(normalize=args.normalize, scramble=args.scramble,
-                            rotate=args.rotate, translate=args.translate,
+                            rotate=args.rotate, translate=args.translate, seed=args.seed,
                             scramble_eval=args.scramble_eval), "DCNN", test_splits=("test", "external"))

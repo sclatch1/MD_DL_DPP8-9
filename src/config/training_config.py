@@ -87,6 +87,7 @@ class TrainingConfig:
     scramble_eval: bool = True
     rotate: bool = True
     translate: bool = True
+    seed: int | None = None
 
     def configure_batch_preparation(self, prepare_batch):
         if self.normalize and self.channel_stats is None:
