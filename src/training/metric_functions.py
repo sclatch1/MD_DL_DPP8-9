@@ -4,7 +4,7 @@ import torch
 from contextlib import nullcontext
 from sklearn.metrics import precision_score, recall_score, f1_score, accuracy_score, confusion_matrix
 from src.infrastructure.logger import get_logger
-from src.training.batch_preprocessing import prepare_model_batch
+from src.training.batch_preprocessing import prepare_image_batch
 import numpy as np
 
 
@@ -78,7 +78,7 @@ def calculate_statistics(
     device,
     max_batches: int | None = None,
     statistics_to_compute: list[str] | None = None,
-    batch_preparation_fn=prepare_model_batch,
+    batch_preparation_fn=prepare_image_batch,
     split_name: str = "evaluation",
     log_every_n_batches: int = 100,
     scramble: bool = False,
@@ -99,7 +99,7 @@ def calculate_statistics(
     """
     if statistics_to_compute is None:
         statistics_to_compute = ["accuracy", "loss", "precision", "recall", "f1_score", "confusion_matrix"]
-    batch_preparation_fn = batch_preparation_fn or prepare_model_batch
+    batch_preparation_fn = batch_preparation_fn or prepare_image_batch
     
     all_labels = []
     all_predictions = []
@@ -205,7 +205,7 @@ def calculate_accuracy_and_loss(
     criterion,
     device,
     max_batches: int | None = None,
-    batch_preparation_fn=prepare_model_batch,
+    batch_preparation_fn=prepare_image_batch,
     scramble: bool = False,
 ):
     correct = 0
@@ -245,11 +245,11 @@ def calculate_precision_recall_f1(
     dataloader,
     device,
     max_batches: int | None = None,
-    batch_preparation_fn=prepare_model_batch,
+    batch_preparation_fn=prepare_image_batch,
 ):
     all_labels = []
     all_predictions = []
-    batch_preparation_fn = batch_preparation_fn or prepare_model_batch
+    batch_preparation_fn = batch_preparation_fn or prepare_image_batch
     model.to(device)
     model.eval()
 
@@ -276,7 +276,7 @@ def all_statistics(
     criterion,
     device,
     max_batches: int | None = None,
-    batch_preparation_fn=prepare_model_batch,
+    batch_preparation_fn=prepare_image_batch,
 ) -> dict[str, float]:
     accuracy, loss = calculate_accuracy_and_loss(
         model=model,

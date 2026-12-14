@@ -11,7 +11,7 @@ import torch
 from torch import optim
 from torch.nn import CrossEntropyLoss
 
-from src.training.batch_preprocessing import prepare_model_batch
+from src.training.batch_preprocessing import prepare_image_batch
 from src.transform.tranformators import apply_image_transform, apply_image_transform_noscramble
 from src.utils.utils import calculate_num_cpus
 
@@ -73,7 +73,7 @@ class TrainingConfig:
     # Optional cap on test batches.
     test_max_batches: int | None = None
     # Callable that turns a raw dataloader batch into model inputs and labels.
-    batch_preparation_fn: Callable | None = prepare_model_batch
+    batch_preparation_fn: Callable | None = prepare_image_batch
     # Batch size used inside dataset.map for preprocessing.
     transform_batch_size:int = 1024
     # CPU workers used by dataset processing/DataLoader. Derived from GPULAB_CPUS_RESERVED when available.
@@ -85,11 +85,14 @@ class TrainingConfig:
     channel_stats: dict | None = None
     scramble: bool = True
     scramble_eval: bool = True
+    rotate: bool = True
+    translate: bool = True
 
     def configure_batch_preparation(self, prepare_batch):
         if self.normalize and self.channel_stats is None:
             raise ValueError("Missing training XYZ statistics. Use a checkpoint trained with DNN normalization.")
-        return partial(prepare_batch, channel_stats=self.channel_stats if self.normalize else None)
+        return partial(prepare_batch, rotate=self.rotate, translate=self.translate,
+                       channel_stats=self.channel_stats if self.normalize else None)
 
     def save(self, path):
         torch.save(asdict(self), os.path.join(path, "training_config.pt"))

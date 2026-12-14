@@ -12,7 +12,7 @@ from torch.utils.data import DataLoader
 from src.data.data_loading.SafetensorsDataset import ShardedSafetensorsDataset
 from src.models.DCNN import DCNN
 from src.training.LabelEncoder import LabelEncoder
-from src.training.batch_preprocessing import prepare_model_batch, training_channel_stats
+from src.training.batch_preprocessing import prepare_image_batch, compute_training_channel_stats
 
 
 def load_balanced_frames(cache_dir, frames_per_class, seed):
@@ -45,7 +45,7 @@ def evaluate(model, batches, criterion, device, stats, scramble):
     correct = 0
     counts = torch.zeros(len(LabelEncoder.label_mapping), dtype=torch.long)
     for batch in batches:
-        images, labels = prepare_model_batch(batch, device, scramble=scramble, channel_stats=stats)
+        images, labels = prepare_image_batch(batch, device, scramble=scramble, channel_stats=stats)
         logits = model(images)
         predictions = logits.argmax(dim=1)
         total_loss += criterion(logits, labels).item() * labels.numel()
@@ -78,7 +78,7 @@ def main():
         generator=torch.Generator().manual_seed(args.seed),
     )
     eval_batches = DataLoader(frames, batch_size=args.batch_size)
-    stats = training_channel_stats(eval_batches, device, scramble=args.scramble) if args.normalize else None
+    stats = compute_training_channel_stats(eval_batches, device, scramble=args.scramble) if args.normalize else None
 
     model = DCNN(dropout_rate=0.0, feature_dropout_rate=0.0, transition_dropout_rate=0.0).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=1e-4, weight_decay=1e-2)
@@ -93,7 +93,7 @@ def main():
         if epoch > 0:
             model.train()
             for batch in train_batches:
-                images, labels = prepare_model_batch(
+                images, labels = prepare_image_batch(
                     batch, device, scramble=args.scramble, channel_stats=stats,
                 )
                 optimizer.zero_grad(set_to_none=True)

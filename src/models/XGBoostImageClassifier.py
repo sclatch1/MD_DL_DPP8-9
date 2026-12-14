@@ -14,7 +14,7 @@ import torch
 import torch.nn.functional as F
 from sklearn.metrics import accuracy_score, confusion_matrix, f1_score, precision_score, recall_score
 
-from src.training.batch_preprocessing import prepare_model_batch
+from src.training.batch_preprocessing import prepare_image_batch
 
 
 def _resolve_xgboost():
@@ -104,7 +104,7 @@ def _collect_to_memmap(
     except StopIteration:
         return np.empty((0, 0), dtype=np.float32), np.empty((0,), dtype=np.int64)
 
-    images, batch_labels = prepare_model_batch(first_batch, device=device, scramble=scramble)
+    images, batch_labels = prepare_image_batch(first_batch, device=device, scramble=scramble)
     first_features = _flatten_images(images, pooled_size=pooled_size)
     feature_dim = first_features.shape[1]
 
@@ -150,7 +150,7 @@ def _collect_to_memmap(
             break
 
         batch_count += 1
-        images, batch_labels = prepare_model_batch(batch, device=device, scramble=scramble)
+        images, batch_labels = prepare_image_batch(batch, device=device, scramble=scramble)
         if not _write_batch(images, batch_labels):
             break
 

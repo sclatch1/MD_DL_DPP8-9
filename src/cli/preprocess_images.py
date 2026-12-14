@@ -15,7 +15,7 @@ import torch
 from safetensors import safe_open
 from safetensors.torch import save_file
 
-from src.training.batch_preprocessing import prepare_model_batch, shard_transforms
+from src.training.batch_preprocessing import prepare_image_batch, generate_shard_scramble_targets
 
 
 def main():
@@ -26,6 +26,8 @@ def main():
     parser.add_argument("--config", type=Path, required=True, help="Model training_config.json")
     args = parser.parse_args()
     config = json.loads(args.config.read_text())
+    rotate = config.get("rotate", True)
+    translate = config.get("translate", True)
     normalize = config.get("normalize", True)
     stats = config.get("channel_stats") if normalize else None
     if normalize and stats is None:
@@ -55,15 +57,16 @@ def main():
                 count = f.get_slice("data").get_shape()[0]
                 is_train = path.name.startswith("train_shard_") or "train" in path.relative_to(source).parts
                 scramble = config["scramble" if is_train else "scramble_eval"]
-                transforms = shard_transforms(path.name, count)
+                transforms = generate_shard_scramble_targets(path.name, count)
                 destination = output / path.relative_to(source).with_suffix("")
                 destination.mkdir(parents=True, exist_ok=True)
                 for start in range(0, count, args.batch_size):
                     end = min(start + args.batch_size, count)
                     batch = {key: f.get_slice(key)[start:end] for key in keys}
                     batch["transforms"] = transforms[start:end]
-                    images, labels = prepare_model_batch(
-                        batch, device="cpu", scramble=scramble, channel_stats=stats
+                    images, labels = prepare_image_batch(
+                        batch, device="cpu", scramble=scramble, channel_stats=stats,
+                        rotate=rotate, translate=translate,
                     )
                     target = destination / f"batch_{start:07d}_{end:07d}.safetensors"
                     temporary = target.with_suffix(".part")
@@ -73,6 +76,8 @@ def main():
                         str(temporary),
                         metadata={"source_shard": str(path.relative_to(source)),
                                   "start": str(start), "end_exclusive": str(end),
+                                  "rotate": str(rotate).lower(),
+                                  "translate": str(translate).lower(),
                                   "scramble": str(scramble).lower(),
                                   "channel_stats": json.dumps(stats),
                                   "normalize": str(normalize).lower()},

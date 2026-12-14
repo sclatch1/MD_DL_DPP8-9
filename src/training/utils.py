@@ -8,7 +8,7 @@ import datasets
 
 import torch
 from src.training.Metrics import Metrics
-from src.training.batch_preprocessing import prepare_model_batch
+from src.training.batch_preprocessing import prepare_image_batch
 from src.training.metric_functions import calculate_accuracy_and_loss
 from sklearn.metrics import confusion_matrix
 from src.utils.resolvers import (
@@ -127,7 +127,7 @@ def training_phase(model, trainloader, optimizer, criterion, device):
     running_loss = 0.0
     num_batches = 0
     for i, batch in enumerate(trainloader, 0):
-        inputs, labels = prepare_model_batch(batch, device, scramble=True)
+        inputs, labels = prepare_image_batch(batch, device, scramble=True)
 
         # zero the parameter gradients
         optimizer.zero_grad()
@@ -153,7 +153,7 @@ def training_phase(model, trainloader, optimizer, criterion, device):
 def _train_single_batch(model, batch, optimizer, criterion, device):
     """Train one batch and return correct predictions, sample count and loss."""
     model.train()
-    inputs, labels = prepare_model_batch(batch, device, scramble=True)
+    inputs, labels = prepare_image_batch(batch, device, scramble=True)
 
     return _train_single_batch_prepared(model, inputs, labels, optimizer, criterion)
 

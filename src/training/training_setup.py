@@ -1,4 +1,4 @@
-from src.training.batch_preprocessing import training_channel_stats
+from src.training.batch_preprocessing import compute_training_channel_stats
 import os
 import gc
 from datetime import datetime
@@ -123,8 +123,9 @@ def train_model(config: TrainingConfig, model_name: str, *, validation_only=Fals
                 )
                 device = get_device()
                 if config.normalize and config.channel_stats is None:
-                    config.channel_stats = training_channel_stats(
-                        dataloaders["train"], device, scramble=config.scramble
+                    config.channel_stats = compute_training_channel_stats(
+                        dataloaders["train"], device, scramble=config.scramble,
+                        rotate=config.rotate, translate=config.translate,
                     )
                     logger.info(f"Training XYZ statistics = {config.channel_stats}")
                 config.save(run_dir)

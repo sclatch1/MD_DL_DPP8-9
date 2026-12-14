@@ -10,7 +10,7 @@ import torch
 import numpy as np
 from src.data.data_preprocessing.utils import extract_pdb_file, extract_pdb_files_from_directory
 from src.training.LabelEncoder import LabelEncoder
-from src.training.batch_preprocessing import _coords_to_rgb, _coords_to_tensor, prepare_model_batch
+from src.training.batch_preprocessing import pack_xyz_as_image, _coords_to_tensor, prepare_image_batch
 from src.interpretability.interpretability_utils import AttributionResult, CaptumInterpreter, _initilize_classification_model, solve_methods
 from src.utils.resolvers import (
     _extract_class_name,
@@ -42,7 +42,7 @@ def apply_transformations_to_samples(samples: list) -> tuple[torch.Tensor, torch
         coords = torch.tensor(sample["coordinates"], dtype=torch.float32)  # shape [num_atoms, 3]
         coords_tensor = _coords_to_tensor([coords], device) 
         num_atoms_tensor = torch.tensor([sample["num_atoms"]], dtype=torch.int32, device=device)
-        coords_tensor = _coords_to_rgb(coords_tensor, num_atoms=num_atoms_tensor)  # convert coordinates to RGB format expected by the model
+        coords_tensor = pack_xyz_as_image(coords_tensor, num_atoms=num_atoms_tensor)  # convert coordinates to RGB format expected by the model
         label = LabelEncoder().encode_label(sample["binding_type"])
 
         coords_list.append(coords_tensor[0])

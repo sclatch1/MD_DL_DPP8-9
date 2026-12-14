@@ -7,10 +7,11 @@ from src.models.DCNN import DCNN
 from src.training.training_setup import train_model
 
 
-def dcnn_config(*, normalize, scramble, scramble_eval=None):
+def dcnn_config(*, normalize, scramble, scramble_eval=None, rotate=True, translate=True):
     return TrainingConfig(
         normalize=normalize,
         scramble=scramble,
+        rotate=rotate, translate=translate,
         scramble_eval=scramble if scramble_eval is None else scramble_eval,
         model_class=DCNN,
         model_args={
@@ -38,10 +39,15 @@ if __name__ == "__main__":
     parser.add_argument("--normalize", action=argparse.BooleanOptionalAction, default=True,
                         help="Standardize XYZ using training channel statistics.")
     parser.add_argument("--scramble", action=argparse.BooleanOptionalAction, default=True,
-                        help="Apply random rotation and translation to training frames.")
+                        help="Enable the selected transformations for training.")
+    parser.add_argument("--rotate", action=argparse.BooleanOptionalAction, default=True,
+                        help="Rotate frames when scrambling is enabled.")
+    parser.add_argument("--translate", action=argparse.BooleanOptionalAction, default=True,
+                        help="Translate frames when scrambling is enabled.")
     parser.add_argument("--scramble-eval", action=argparse.BooleanOptionalAction,
                         help="Scramble evaluation frames (defaults to the training setting).")
     args = parser.parse_args()
 
     train_model(dcnn_config(normalize=args.normalize, scramble=args.scramble,
+                            rotate=args.rotate, translate=args.translate,
                             scramble_eval=args.scramble_eval), "DCNN", test_splits=("test", "external"))

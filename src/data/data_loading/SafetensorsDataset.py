@@ -4,6 +4,7 @@ import os
 
 from safetensors import safe_open
 import torch
+from src.training.batch_preprocessing import generate_shard_scramble_targets
 
 class SafetensorsDataset(torch.utils.data.Dataset):
     """Load ``data``, ``labels``, and ``num_atoms`` from one safetensors file.
@@ -98,11 +99,13 @@ class ShardedSafetensorsDataset(torch.utils.data.Dataset):
             with safe_open(shard_path, framework="pt", device="cpu") as f:
                 for key in f.keys():
                     self._cached_shard[key] = f.get_tensor(key)
+            self._transforms = generate_shard_scramble_targets(os.path.basename(shard_path), len(self._cached_shard["data"]))
             self._cached_shard_idx = shard_idx
         
         local_idx = idx - self.shard_start_idx[shard_idx]
         
         return {
+            'transforms': self._transforms[local_idx],
             'data': self._cached_shard['data'][local_idx],
             'labels': self._cached_shard['labels'][local_idx],
             'num_atoms': self._cached_shard['num_atoms'][local_idx],

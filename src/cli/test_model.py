@@ -13,7 +13,7 @@ from src.models.OneLayer import OneLayerNet
 from src.models.SCNN import SCNN
 from src.data.data_loading.HFDataloader import initialize_dataloaders
 from src.training.model_testing import model_testing
-from src.training.batch_preprocessing import prepare_model_batch, prepare_sequence_batch
+from src.training.batch_preprocessing import prepare_image_batch, prepare_sequence_batch
 from src.config.training_config import TrainingConfig
 from src.training.utils import load_model
 # logging

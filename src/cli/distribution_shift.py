@@ -21,7 +21,7 @@ from src.data.data_loading.SafetensorsDataset import ShardedSafetensorsDataset
 from src.models.DCNN import DCNN
 from src.models.SCNN import SCNN
 from src.training.LabelEncoder import LabelEncoder
-from src.training.batch_preprocessing import prepare_model_batch
+from src.training.batch_preprocessing import prepare_image_batch
 from src.training.utils import load_model
 
 CLASSES = LabelEncoder().get_classes()
@@ -134,7 +134,7 @@ def main():
     config = TrainingConfig.load(str(config_path))
     if config.model_class not in HEADS:
         parser.error("Expected an SCNN or DCNN training config")
-    prepare = config.configure_batch_preparation(prepare_model_batch)
+    prepare = config.configure_batch_preparation(prepare_image_batch)
     device = torch.device(args.device)
     model = load_model(str(args.checkpoint), device, config.model_class, config.model_args)
     layer = HEADS[config.model_class]
@@ -150,6 +150,7 @@ def main():
     report.update(checkpoint=str(args.checkpoint.resolve()), config=str(config_path.resolve()),
                   layer=layer, seed=args.seed, samples_per_split=args.samples_per_split,
                   scramble=config.scramble, scramble_eval=config.scramble_eval,
+                  rotate=config.rotate, translate=config.translate,
                   normalize=config.normalize, channel_stats=config.channel_stats)
     output.mkdir(parents=True, exist_ok=True)
     save_file(tensors, output / "features.safetensors")

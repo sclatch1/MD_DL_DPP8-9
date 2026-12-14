@@ -2,7 +2,7 @@ import os
 import time
 import torch
 from src.training.Metrics import Metrics
-from src.training.batch_preprocessing import prepare_model_batch
+from src.training.batch_preprocessing import prepare_image_batch
 from src.training.metric_functions import calculate_accuracy_and_loss
 
 from src.training.utils import (
@@ -24,7 +24,7 @@ def training_loop(
     max_epochs=200,
     eval_every_n_epochs=1,
     log_every_n_batches=100,
-    batch_preparation_fn=prepare_model_batch,
+    batch_preparation_fn=prepare_image_batch,
     validation_max_batches=None,
     patience=10,
     minimum_delta=0.001,
