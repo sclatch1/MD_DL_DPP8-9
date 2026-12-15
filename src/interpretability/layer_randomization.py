@@ -88,7 +88,6 @@ def load_images(directory, split=DEFAULT_SPLIT):
             for key in ('labels', 'num_atoms'):
                 if f.get_slice(key).get_shape() != [shape[0]]:
                     raise ValueError(f'{path}: invalid {key} shape')
-            print(f'Reading {shape[0]} image(s) from {path}', flush=True)
             for i in range(shape[0]):
                 x = f.get_slice('images')[i : i + 1].clone().contiguous()
                 label = int(f.get_slice('labels')[i : i + 1].item())
