@@ -1,36 +1,79 @@
-"""Evaluate deletion and insertion on saved trained maps or preprocessed images."""
+"""Evaluate deletion and insertion on raw coordinate shards or saved attribution maps."""
 
 import argparse
 import hashlib
 import json
+import os
 from datetime import datetime
 from itertools import islice
 from pathlib import Path
 
 import torch
+from dotenv import dotenv_values
 from safetensors import safe_open
 
 from src.cli.run_interpretability import ROOT, SAMPLE_FIELDS
-from src.cli.trained_maps import load_shards
 from src.interpretability import layer_randomization as ir
 from src.interpretability.deletion_insertion import STEPS, evaluate
 from src.interpretability.results import save_rows
 from src.interpretability.sanity_config import DEFAULT_IG_STEPS, METHODS
+from src.training.batch_preprocessing import (
+    compute_training_channel_stats, generate_shard_scramble_targets, prepare_image_batch,
+)
 
 
-def training_mean(image_dir):
-    """Average over training atoms, weighting each frame by its valid atom count."""
-    total = torch.zeros(3, dtype=torch.float64)
-    count = 0
+def coordinate_batches(directory, split, start=None, end=None):
+    """Stream raw shards in file order, selecting physical shard IDs in [start, end)."""
+    files = sorted(directory.rglob(f'{split}_shard_*_of_*.safetensors'))
+    if not files:
+        raise FileNotFoundError(f'No raw {split} shards in {directory}. Check --input-dir or SAFETENSOR_DIR.')
 
-    # Flatten the grid to [XYZ, pixels] and exclude the padded tail of each frame.
-    for sample in ir.load_images(image_dir, 'train'):
-        n = sample['num_atoms']
-        total += sample['images'].flatten(2)[0, :, :n].sum(1, dtype=torch.float64)
-        count += n
+    for path in files:
+        shard = int(path.name.split('_')[2])
+        if (start is not None and shard < start) or (end is not None and shard >= end):
+            continue
 
-    # Divide by the total number of atoms so every atom has equal weight.
-    return (total / count).tolist()
+        with safe_open(str(path), framework='pt', device='cpu') as f:
+            count = f.get_slice('data').get_shape()[0]
+            # Generate targets for the whole shard so each pose matches training,
+            # regardless of the frame limit or how jobs are split.
+            transforms = generate_shard_scramble_targets(path.name, count)
+            for offset in range(0, count, 32):
+                rows = slice(offset, offset + 32)
+                batch = {key: f.get_slice(key)[rows] for key in ('data', 'labels', 'num_atoms')}
+                batch['transforms'] = transforms[rows]
+                yield path, offset, batch
+
+
+def preprocessing(config, split):
+    """Match the checkpoint's training or evaluation scrambling policy."""
+    return dict(scramble=config['scramble' if split == 'train' else 'scramble_eval'],
+                rotate=config.get('rotate', True), translate=config.get('translate', True))
+
+
+def raw_samples(args, config):
+    """Prepare images in memory and keep original shard indices for random rankings."""
+    normalize = config.get('normalize', True)
+    stats = config.get('channel_stats') if normalize else None
+    options = preprocessing(config, args.split)
+    batches = coordinate_batches(args.input_dir, args.split, args.shard_start, args.shard_end)
+    for path, offset, batch in batches:
+        images, labels = prepare_image_batch(batch, device='cpu', channel_stats=stats, **options)
+        for i, image in enumerate(images):
+            n = int(batch['num_atoms'][i])
+            if not 0 < n <= image[0].numel() or not torch.isfinite(image).all():
+                raise ValueError(f'Invalid atom count or coordinates in {path} at row {offset + i}')
+            sample = dict(images=image.unsqueeze(0), normalize=normalize, label=int(labels[i]),
+                          num_atoms=n, split=args.split, tensor_file=str(path.resolve()),
+                          index_in_file=offset + i, source_shard=str(path.relative_to(args.input_dir)),
+                          source_index=offset + i)
+            yield sample, {}
+
+
+def training_mean(directory, config):
+    """Fit the unstandardized baseline on all training atoms, excluding padding."""
+    batches = (batch for _, _, batch in coordinate_batches(directory, 'train'))
+    return compute_training_channel_stats(batches, 'cpu', **preprocessing(config, 'train'))['mean']
 
 
 def saved_samples(directory, methods):
@@ -91,10 +134,11 @@ def main(argv=None):
     # Input source and frame selection.
     parser.add_argument('--maps-dir', type=Path, help='Existing trained_maps run, e.g. RUN/val/saliency')
     parser.add_argument('--checkpoint', type=Path, help='Required unless inferred from --maps-dir')
-    parser.add_argument('--image-dir', type=Path, help='Preprocessed image root, including train for raw inputs')
-    parser.add_argument('--split', choices=ir.SUPPORTED_SPLITS, default='val', help='For image runs')
-    parser.add_argument('--shard-start', type=int, help='First physical image shard (inclusive)')
-    parser.add_argument('--shard-end', type=int, help='Stop before this image shard')
+    parser.add_argument('--input-dir', type=Path,
+                        help='Raw coordinate shards (default: SAFETENSOR_DIR or dataset/safetensors)')
+    parser.add_argument('--split', choices=ir.SUPPORTED_SPLITS, default='val', help='For raw coordinate runs')
+    parser.add_argument('--shard-start', type=int, help='First physical coordinate shard (inclusive)')
+    parser.add_argument('--shard-end', type=int, help='Stop before this coordinate shard')
 
     # Attribution methods and optional random ranking.
     parser.add_argument('--methods', nargs='+', choices=(*METHODS, 'random'), default=METHODS,
@@ -127,26 +171,27 @@ def main(argv=None):
             parser.error('Use the checkpoint that generated the saved maps')
 
         args.checkpoint = checkpoint
-        args.image_dir = args.image_dir or Path(source['image_dir'])
         args.split = source['split']
         args.steps = settings['steps']
         samples = saved_samples(args.maps_dir, [name for name in methods if name != 'random'])
-    else:
-        if not args.checkpoint:
-            parser.error('Provide --checkpoint or --maps-dir')
+    elif not args.checkpoint:
+        parser.error('Provide --checkpoint or --maps-dir')
 
-        # With image files we start without maps and generate them as each frame arrives.
-        args.image_dir = args.image_dir or ROOT / 'dataset/images'
-        images = load_shards(args.image_dir, args.split, start=args.shard_start, end=args.shard_end)
-        samples = ((sample, {}) for sample in images)
-
-    # Step 2: Express the training mean in the same coordinate system as the inputs.
-    model = ir.load_model(args.checkpoint, args.device)
+    # Step 2: Standardized inputs have a zero baseline. Otherwise we need raw
+    # training shards even when evaluating previously saved maps.
     config = json.loads(args.checkpoint.with_name('training_config.json').read_text())
+    normalize = config.get('normalize', True)
+    if not args.maps_dir and normalize and config.get('channel_stats') is None:
+        parser.error('Missing training XYZ statistics in training_config.json')
 
-    # Standardization maps the training mean to zero. Otherwise measure it on training atoms.
-    standardized = config.get('normalize', True) and config.get('channel_stats') is not None
-    mean = [0., 0., 0.] if standardized else training_mean(args.image_dir)
+    if not args.input_dir and (not args.maps_dir or not normalize):
+        directory = os.getenv('SAFETENSOR_DIR') or dotenv_values(ROOT / '.env').get('SAFETENSOR_DIR')
+        args.input_dir = Path(directory) if directory else ROOT / 'dataset/safetensors'
+
+    if not args.maps_dir:
+        samples = raw_samples(args, config)
+    mean = [0., 0., 0.] if normalize else training_mean(args.input_dir, config)
+    model = ir.load_model(args.checkpoint, args.device)
 
     # Step 3: Record the protocol before writing the first result.
     output = args.output_dir or ROOT / 'output/deletion_insertion' / f'{datetime.now():%Y%m%d-%H%M%S-%f}'
