@@ -4,7 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
-from .xyz import compute_statistics
+from .calculate_stats import compute_statistics
 
 
 def main():

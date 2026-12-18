@@ -13,7 +13,9 @@ def compute_statistics(root, batch_size=32):
     frames = {}
     for path in internal_shards(root):
         split = path.name.split("_", 1)[0]
-        print(f"Reading {path}", flush=True)
+        if split == "test":
+            continue
+        # print(f"Reading {path}", flush=True)
         for coords, lengths in read_batches(path, batch_size):
             frames[split] = frames.get(split, 0) + len(coords)
 
