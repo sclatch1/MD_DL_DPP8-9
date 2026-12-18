@@ -24,6 +24,7 @@ def _effective_worker_count(requested_cpus: int) -> int:
 # Define a type for the dataloader dict
 DataLoaderDict = dict[str, torch.utils.data.DataLoader]
 
+
 class ShuffledShardSampler(torch.utils.data.Sampler):
     """Shuffle each epoch while keeping reads of the same shard together."""
 
@@ -35,9 +36,11 @@ class ShuffledShardSampler(torch.utils.data.Sampler):
         return self.starts[-1]
 
     def __iter__(self):
+        # Visit each shard once per pass so shuffled frames still benefit from the shard cache.
         order = torch.randperm(len(self.starts) - 1, generator=self.generator)
         for shard in order.tolist():
             start, end = self.starts[shard:shard + 2]
+            # Convert the shuffled local offsets back to dataset indices.
             offsets = torch.randperm(end - start, generator=self.generator)
             yield from (start + offsets).tolist()
 
@@ -64,7 +67,6 @@ def initialize_dataloaders(config: TrainingConfig, dotenv_manager: dotenvManager
     logging.info("\tPre-encoding labels and packing coordinates into fixed-size tensors in dataset artifacts...")
     requested_workers = max(1, int(config.num_cpus))
     safetensors_directory = dotenv_manager.get_safetensors_directory()
-    
 
     logging.info(f"\tLoading cached safetensors from {safetensors_directory}...")
     requested_workers = max(1, int(config.num_cpus))
@@ -86,6 +88,8 @@ def initialize_dataloaders(config: TrainingConfig, dotenv_manager: dotenvManager
         logging.debug(f"Creating SafetensorsDataset for {split} split with batch size {config.batch_size} and num_workers {dataloader_workers}, fraction {config.dataset_size}...")
         ds = ShardedSafetensorsDataset(safetensors_directory, split, fraction=config.dataset_size)
         logging.info(f"\t\tCreating dataloader for {split} split with batch size {config.batch_size} and num_workers {dataloader_workers}...")
+
+        # Use the seeded sampler only for training. Evaluation retains the stored order.
         sampler = None
         if split == "train" and config.seed is not None:
             sampler = ShuffledShardSampler(ds, config.seed)

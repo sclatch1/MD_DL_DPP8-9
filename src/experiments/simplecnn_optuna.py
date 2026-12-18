@@ -111,6 +111,7 @@ def main() -> None:
     )
 
     def objective(trial: optuna.Trial) -> float:
+        # Sample optimizer, regularization and stopping settings for this trial.
         learning_rate = trial.suggest_float("learning_rate", 1e-5, 3e-3, log=True)
         weight_decay = trial.suggest_float("weight_decay", 1e-6, 3e-2, log=True)
         dropout_rate = trial.suggest_float("dropout_rate", 0.0, 0.6)
@@ -125,15 +126,18 @@ def main() -> None:
                 "input_size": 168,
                 "dropout_rate": dropout_rate,
             },
+
             dataset_size=args.dataset_size,
             batch_size=batch_size,
             learning_rate=learning_rate,
             weight_decay=weight_decay,
+
             patience=patience,
             minimum_delta=minimum_delta,
             eval_every_steps=args.eval_every_steps,
             log_every_steps=args.log_every_steps,
             time_limit=args.trial_time_limit,
+
             compile_model=compile_model,
             stream_train_split=False,
             stream_validation_split=False,
@@ -146,6 +150,7 @@ def main() -> None:
         if not result or result.get("best_validation_loss") is None:
             raise RuntimeError("Trial completed without validation loss; check training logs for details.")
 
+        # Keep the run directory with the trial so its checkpoint can be located later.
         trial.set_user_attr("run_dir", result.get("run_dir"))
         trial.set_user_attr("best_validation_loss", result.get("best_validation_loss"))
 

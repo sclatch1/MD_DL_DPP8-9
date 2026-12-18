@@ -6,6 +6,7 @@ from src.utils.utils import ligant_to_class
 import time
 import os
 
+
 def count_significant_residues(input_folder: Path = Path("/home/stijn/Sam_ModelVisualisation/output_interpretability_final/output2"),
                             output_folder_root: Path = Path("/home/stijn/Sam_ModelVisualisation/output_interpretability_final/output4"),   
                             base_pdb_file_folder: Path = Path("/home/stijn/Sam_ModelVisualisation/output_interpretability_final/"),
@@ -13,9 +14,8 @@ def count_significant_residues(input_folder: Path = Path("/home/stijn/Sam_ModelV
                                                                                                                                                                                                                                                                             
     for dpp_dir in input_folder.iterdir():
         dpp = dpp_dir.stem
-        # ligand
         for ligand_dir in dpp_dir.iterdir():
-            # loop over the interpretability methods
+            # Start a separate residue count table for each replica.
             for replica_dir in ligand_dir.iterdir():
                 residue_dir = {}
                 ligand = ligand_dir.name
@@ -35,7 +35,7 @@ def count_significant_residues(input_folder: Path = Path("/home/stijn/Sam_ModelV
                             if poss_method in str(pdb_file).lower():
                                 method = poss_method
 
-                        
+                        # Count atom records marked with the maximum display score, grouped by residue.
                         with open(pdb_file, "r") as fin:
                             for line in fin:
                                 if line.startswith(("ATOM", "HETATM")):
@@ -46,11 +46,16 @@ def count_significant_residues(input_folder: Path = Path("/home/stijn/Sam_ModelV
                                             if not residue_name in residue_dir[model][method].keys():
                                                 residue_dir[model][method][residue_name] = 0
                                             residue_dir[model][method][residue_name] += 1
+
+            # This loop uses the counts from the last replica visited.
             for model in model_names:
                 for method, residue_name_dict in residue_dir[model].items():
+                    # Scale counts relative to the most frequent residue for this model and method.
                     max_counts = max(residue_name_dict.values())
                     for  residue_name in residue_name_dict.keys():
                         residue_dir[model][method][residue_name] /= max_counts
+
+                    # Write the relative scores onto the reference structure for visualization.
                     pdb_base_file = base_pdb_file_folder / dpp_dir.name / ligand_dir.name / "replica1"
                     pdb_base_file = next(pdb_base_file.rglob("*frame_1000.pdb"))
                     output_folder = output_folder_root / dpp / ligand / model
@@ -59,6 +64,7 @@ def count_significant_residues(input_folder: Path = Path("/home/stijn/Sam_ModelV
                     pdb_name = f"{name}.pdb"
                     pml_name = f"{name}.pml"
                     txt_name = f"{name}.txt"
+
                     with open(pdb_base_file, "r") as fin, open(output_folder / pdb_name, "w") as fout, open(output_folder / pml_name, "w") as pmlout:
                         for line in fin:
                             if line.startswith(("ATOM", "HETATM")):
@@ -68,7 +74,6 @@ def count_significant_residues(input_folder: Path = Path("/home/stijn/Sam_ModelV
                                     else:
                                         residue_b_factor = 0
                                     line = line[:60] + f"{residue_b_factor:6.2f}" + line[66:]
-
 
                             fout.write(line)
                     
@@ -83,6 +88,7 @@ def count_significant_residues(input_folder: Path = Path("/home/stijn/Sam_ModelV
                             f"show sticks, {name}_high_residue\n"
                         )
                         pmlout.write(pml_string)
+
                     with open(output_folder / txt_name, "w") as txtout:
                         lines = []
                         for residue_name in residue_dir[model][method].keys():
@@ -92,9 +98,6 @@ def count_significant_residues(input_folder: Path = Path("/home/stijn/Sam_ModelV
                         lines.sort(key=lambda x: (x[0], int(x[2]), x[1]))
                         for line in lines:
                             txtout.write(f"{line[0]} {line[1]} {line[2]}\n")
-
-                
-
 
 
 if __name__ == "__main__":    

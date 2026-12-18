@@ -43,6 +43,7 @@ MODEL_CHECKPOINTS = {
     ),
 }
 
+
 def already_completed(output_dir: Path) -> bool:
     """
     Check if the interpretability results for a given output directory already exist.
@@ -58,6 +59,7 @@ def already_completed(output_dir: Path) -> bool:
         return True
     
     return False
+
 
 def worker(gpu_id, job_queue):
     scnn = None
@@ -76,11 +78,13 @@ def worker(gpu_id, job_queue):
     print("PyTorch CUDA:", torch.version.cuda)
     print("PyTorch architectures:", torch.cuda.get_arch_list(), flush=True)
 
+    # Exercise a CUDA kernel before loading the checkpoints for this worker.
     x = torch.randn(128, 128, device="cuda")
     y = x @ x
     torch.cuda.synchronize()
     print("Basic CUDA test passed")
 
+    # Reuse each model and its attribution methods across the worker's replica jobs.
     if "DCNN" in MODEL_CHECKPOINTS:
         dcnn = _initilize_classification_model(MODEL_CHECKPOINTS["DCNN"], device=torch.device("cuda"))
         dcnn_methods = solve_methods(CaptumInterpreter(dcnn), method_args=METHOD_ARGS)
@@ -88,14 +92,16 @@ def worker(gpu_id, job_queue):
         scnn = _initilize_classification_model(MODEL_CHECKPOINTS["SCNN"], device=torch.device("cuda"))
         scnn_methods = solve_methods(CaptumInterpreter(scnn), method_args=METHOD_ARGS)
 
-
     model=None
     methods=None
+
     while True:
         job = job_queue.get()
 
+        # A sentinel ends this worker after the queued jobs have been dispatched.
         if job is None:
             break
+
         (
             replica_dir,
             output_dir,
@@ -155,7 +161,6 @@ def worker(gpu_id, job_queue):
             traceback.print_exc()
 
 
-
 def execute_model_interpretation(output_root_dir: Path = None, input_dir: Path = None):
     """
     Execute the model interpretation for all trajectories.
@@ -185,6 +190,7 @@ def execute_model_interpretation(output_root_dir: Path = None, input_dir: Path =
         if dpp not in ["DPP8", "DPP9"]:
             print(f"Skipping {dpp_dir} (not DPP8 or DPP9)")
             continue
+
         for ligand_dir in dpp_dir.iterdir():
             if not ligand_dir.is_dir():
                 continue
@@ -207,6 +213,7 @@ def execute_model_interpretation(output_root_dir: Path = None, input_dir: Path =
                         / replica
                         / model_name
                     )
+
                     if already_completed(output_dir):
                         print(
                             f"Skipping {model_name} | {replica_dir} "
@@ -214,6 +221,7 @@ def execute_model_interpretation(output_root_dir: Path = None, input_dir: Path =
                             flush=True,
                         )
                         continue
+
                     jobs.append(
                         (
                             replica_dir,
@@ -248,7 +256,6 @@ def execute_model_interpretation(output_root_dir: Path = None, input_dir: Path =
     # Wait for workers.
     for p in workers:
         p.join()
-
 
 
 if __name__ == "__main__":

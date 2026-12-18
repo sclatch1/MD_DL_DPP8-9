@@ -4,6 +4,7 @@ import torch
 import matplotlib.pyplot as plt
 from typing import List
 
+
 class Metrics:
     def __init__(self, patience=5, minimum_delta=0.001):
         self.validation_loss = []
@@ -18,13 +19,11 @@ class Metrics:
         self.patience = patience
         self.patience_counter = 0
 
-
     def update(self, train_acc, train_loss, val_acc, val_loss):
         self.train_loss.append(train_loss)
         self.training_accuracy.append(train_acc)
         self.validation_accuracy.append(val_acc)
         self.validation_loss.append(val_loss)
-
 
     def to_dict(self):
         return {
@@ -36,18 +35,17 @@ class Metrics:
 
     def nr_epochs(self):
         return len(self.training_accuracy)
+
     def save_metrics(self, filename):
         metrics_dict = self.to_dict()
         torch.save(metrics_dict, filename)
+
     def load_metrics(self, filename):
         metrics_dict = torch.load(filename)
         self.validation_accuracy = metrics_dict.get("validation_accuracy", [])
         self.training_accuracy = metrics_dict.get("training_accuracy", [])
         self.train_loss = metrics_dict.get("loss", [])
         self.validation_loss = metrics_dict.get("validation_loss", [])
-
-
-
 
     def save_plot(self, title, filename):
         """
@@ -81,6 +79,7 @@ class Metrics:
         plt.xlabel('Epochs')
         plt.ylabel('Loss')
         plt.legend()
+
         plt.savefig(filename)
         plt.close()
  
@@ -92,12 +91,12 @@ class Metrics:
             self.min_val_loss = self.validation_loss[-1]
             self.patience_counter = 0
             return True
+
         new_val_loss = self.validation_loss[-1]
         old_val_loss = self.min_val_loss
-        # compute how much the validation loss has decreased since the last best checkpoint
         delta_loss = old_val_loss - new_val_loss
 
-        # val loss decreased by at least minimum_delta, consider it an improvement
+        # Only a drop strictly larger than minimum_delta restarts the patience window.
         if delta_loss > self.minimum_delta:
             self.min_val_loss = self.validation_loss[-1]
             self.patience_counter = 0
@@ -190,7 +189,8 @@ class Metrics:
         # print
         print(f"Saving comparison plot to {path}")
         fig.savefig(path)
-        
+
+
 if __name__ == "__main__":
     # Example usage
     metrics = Metrics(patience=5)

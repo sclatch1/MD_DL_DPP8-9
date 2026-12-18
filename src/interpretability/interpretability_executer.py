@@ -22,8 +22,6 @@ from src.utils.resolvers import (
 import time
 
 
-
-
 def apply_transformations_to_samples(samples: list) -> tuple[torch.Tensor, torch.Tensor]:
     """
     Apply transformations to the preprocessed data samples.
@@ -51,7 +49,8 @@ def apply_transformations_to_samples(samples: list) -> tuple[torch.Tensor, torch
     coords_tensor = torch.stack(coords_list, dim=0)  # shape [B, C, H, W]
     label = torch.tensor(labels_list, dtype=torch.long, device=device)  # shape [B]
     return coords_tensor, label
-    
+
+
 def apply_classification(sample: torch.Tensor, model: torch.nn.Module, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
     """
     Apply the trained classification model to the transformed sample.
@@ -68,7 +67,6 @@ def apply_classification(sample: torch.Tensor, model: torch.nn.Module, device: t
         logits = model(sample_batch)
         predicted_class = torch.argmax(logits, dim=1)
     return logits, predicted_class
-
 
 
 def _normalize_spatial_scores(spatial_scores: torch.Tensor) -> torch.Tensor:
@@ -89,6 +87,7 @@ def calculate_spacial_scores(attribution: torch.Tensor) -> torch.Tensor:
     spatial_scores = _normalize_spatial_scores(attribution.detach().float().abs().sum(dim=0))
     return spatial_scores
 
+
 def apply_mask_to_input(input_sample: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
     """
     Apply a binary mask to the input sample, setting masked pixels to zero.
@@ -107,6 +106,7 @@ def apply_mask_to_input(input_sample: torch.Tensor, mask: torch.Tensor) -> torch
         raise ValueError(f"Expected input sample shape [C,H,W] or [1,C,H,W], got {tuple(input_sample.shape)}")
 
     return input_sample.clone().masked_fill(mask.to(input_sample.device).unsqueeze(0), 0.0)
+
 
 def blur_top_n_pixels(n: int, input_sample: torch.Tensor, attribution: torch.Tensor) -> torch.Tensor:
     """
@@ -128,6 +128,7 @@ def blur_top_n_pixels(n: int, input_sample: torch.Tensor, attribution: torch.Ten
 
     top_n_indices = torch.topk(flattened_scores, k).indices
 
+    # Turn the ranked flat indices back into a spatial mask shared by all channels.
     mask = torch.zeros_like(flattened_scores, dtype=torch.bool)
     mask[top_n_indices] = True
     mask = mask.reshape(spatial_scores.shape)
@@ -190,7 +191,7 @@ def generate_interpretability_attribution(
 
 def _attribution_to_atom_scores(attributions: torch.Tensor, num_atoms: int) -> torch.Tensor:
     """Map attribution tensor back to first num_atoms entries of flattened 2D grid/image."""
-    # Aggregate channel-wise magnitude (neem de som van de absolute waarden van alle attributie scores van de drie channels (abs().sum(dim=0)), en plaats alle waardes in een lange tensor) so each flattened pixel maps to one scalar score.
+    # Combine coordinate magnitudes in pixel order, then discard the padded tail.
     pixel_scores = attributions.detach().cpu().abs().sum(dim=0).reshape(-1)
     if num_atoms > pixel_scores.numel():
         raise ValueError(f"num_atoms={num_atoms} exceeds available pixel scores={pixel_scores.numel()}")
@@ -201,6 +202,7 @@ def _normalize_scores(scores: torch.Tensor) -> torch.Tensor:
     """Normalize scores to [0, 100] for PDB B-factor visualization."""
     if scores.numel() == 0:
         return scores
+
     min_v = scores.min()
     max_v = scores.max()
     if torch.isclose(max_v, min_v):
@@ -215,7 +217,6 @@ def _write_bfactor_colored_pdb(pdb_file: str, output_path: str, atom_scores: tor
 
     atom_line_count = sum(1 for line in lines if line.startswith(("ATOM", "HETATM")))
     if atom_line_count != int(atom_scores.numel()):
-
         # grab only the atom line count number of scores
         atom_scores = atom_scores[:atom_line_count]
 
@@ -225,6 +226,8 @@ def _write_bfactor_colored_pdb(pdb_file: str, output_path: str, atom_scores: tor
         if line.startswith(("ATOM", "HETATM")):
             bfactor = float(atom_scores[score_idx].item())
             score_idx += 1
+
+            # Replace only the fixed-width B-factor field, preserving the remaining PDB columns.
             padded = line.rstrip("\n")
             if len(padded) < 66:
                 padded = padded.ljust(66)
@@ -250,7 +253,7 @@ def save_attribution_colored_pdbs(
     atom_scores = _normalize_scores(atom_scores)
     return save_attribution_colored_pdbs_spatial_scores(pdb_file, output_filename, output_dir, atom_scores, method)
 
-    
+
 def save_attribution_colored_pdbs_spatial_scores(
     pdb_file: str,
     output_filename: str,
@@ -266,6 +269,7 @@ def save_attribution_colored_pdbs_spatial_scores(
     _write_bfactor_colored_pdb(pdb_file, output_path, spatial_scores)
     print(f"Saved colored PDB for {method}: {output_path}")
     return output_path
+
 
 def write_coloring_script(colored_pdb_paths: list[str], script_path: str, threshold: float) -> None:
     """Write a PyMOL script to load and visualize the colored PDBs."""
@@ -283,6 +287,7 @@ def write_coloring_script(colored_pdb_paths: list[str], script_path: str, thresh
             f.write(f"hide cartoon, {stem_name}_high_residue\n")
             f.write(f"show sticks, {stem_name}_high_residue\n")
     print(f"PyMOL coloring script written to: {script_path}")
+
 
 def arg_parser() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="CLI for interpretability tools")
@@ -322,12 +327,14 @@ def arg_parser() -> argparse.Namespace:
 
     return args
 
+
 def probablity_string(percentages: torch.Tensor, class_labels: list[str]) -> str:
     prob_string = "Model classification probabilities:\n"
     for idx, percentage in enumerate(percentages[0]):
         class_name = class_labels[idx] 
         prob_string += f"\tClass '{class_name}': {percentage.item():.2f}%\n"
     return prob_string
+
 
 def load_module(model_checkpoint: str, device: torch.device, method_args: dict) -> CaptumInterpreter:
     """
@@ -340,6 +347,7 @@ def load_module(model_checkpoint: str, device: torch.device, method_args: dict) 
     model = _initilize_classification_model(model_checkpoint, device=device)
     methods = solve_methods(CaptumInterpreter(model), method_args=method_args)
     return model, methods
+
 
 def execute_interpretability(pdb_file=None, pdb_directory=None, output_dir=None,binding_type=None, blur_top_n=None, model_checkpoint=None, method_args=None, threshold=None, methods=None):
     """
@@ -362,16 +370,18 @@ def execute_interpretability(pdb_file=None, pdb_directory=None, output_dir=None,
         model = _initilize_classification_model(model_checkpoint, device=device)
     else:
         model = model_checkpoint
+
     if methods is None:
         methods = solve_methods(CaptumInterpreter(model), method_args=method_args)
+
     delta_time = time.time() - start_time
     start_time = time.time()
     print(f"loading methods and models: {delta_time}")
+
     # create output directory if it doesn't exist
     os.makedirs(output_dir, exist_ok=True)
 
-    # process the provided PDB file and generate interpretability insights
-    # if args.pdb_directory is provided, we can extend this to process all PDB files in the directory in a loop
+    # Read a single frame or the frames in a trajectory directory.
     if pdb_file:
         print(f"Processing PDB file: {pdb_file}")
         samples = [extract_pdb_file(pdb_file, binding_type=binding_type)]
@@ -381,19 +391,23 @@ def execute_interpretability(pdb_file=None, pdb_directory=None, output_dir=None,
 
     image_dir = os.path.join(output_dir, "images")
     os.makedirs(image_dir, exist_ok=True)
+
     samples_tensor, true_labels = apply_transformations_to_samples(samples)
     delta_time = time.time() - start_time
     start_time = time.time()
     print(f"transforming samples: {delta_time}")
+
     insights = {method: {} for method in methods.keys()}
     print(f"Transformed sample tensor shape: {samples_tensor.shape}, true label: {class_labels[true_labels[0]]}")
     num_atoms = samples[0]["num_atoms"]
+
     # create all the attribution maps 
     for i, sample_tensor in enumerate(samples_tensor):
         sample = samples[i]
         true_label = true_labels[i].item()
         sample_prefix = sample['pdb_id']
         print(f"\nProcessing sample {i+1}/{len(samples_tensor)}: PDB ID: {sample['pdb_id']}, True label: {class_labels[true_label]}")
+
         # Save transformed sample tensor as RGB .png for debugging
         image_path = os.path.join(image_dir, f"{sample_prefix}_transformed_sample.png")
         plt.imsave(image_path, sample_tensor.detach().cpu().permute(1, 2, 0).numpy())
@@ -406,6 +420,7 @@ def execute_interpretability(pdb_file=None, pdb_directory=None, output_dir=None,
         print(prob_string)
         print(prob_string, file=open(os.path.join(output_dir, "classification_probabilities.txt"), "a"))
         print(f"Predicted class: {predicted_class}")
+
         sample_insights: dict[str, AttributionResult] = generate_interpretability_attribution(methods, predicted_class, sample_tensor, device=device)
         predicted_class_label = class_labels[predicted_class]  # convert from tensor -> int (class label index) -> label name
 
@@ -419,17 +434,15 @@ def execute_interpretability(pdb_file=None, pdb_directory=None, output_dir=None,
     start_time = time.time()
     print(f"generating attribution: {delta_time}")
 
-    # calculate the average attribution across all samples for each method 
-    # insights = {method -> {pdb_id -> AttributionResult}}
+    # Average signed attributions across frames before reducing channels for display.
     for method, insight in insights.items():
-        # take the average of the attribution scores across all samples for this method
         avg_attribution = 0
         for pdb_id, attribution_result in insight.items():
             avg_attribution += attribution_result.attributions.detach().cpu()
         avg_attribution /= len(insight)
         insights[method]["average"] = avg_attribution
 
-    # save the insigths as image, where the attributions are mapped from gray (low attribution) to red (high attribution) on a 2d heatmap using matplotlib, one image per method
+    # Render per-frame heatmaps and map the scores back to the molecular structure.
     for method, insight in insights.items():
         blurred_correct_predictions = 0
         # create subfolder for this method's results        
@@ -443,6 +456,7 @@ def execute_interpretability(pdb_file=None, pdb_directory=None, output_dir=None,
                 
             if attribution.ndim == 4:
                 attribution = attribution[0]
+
             spatial_scores = _normalize_spatial_scores(torch.sum(torch.abs(attribution), dim=0))       
             plt.imshow(spatial_scores.cpu(), cmap="hot", interpolation="nearest")
             plt.colorbar()
@@ -454,6 +468,7 @@ def execute_interpretability(pdb_file=None, pdb_directory=None, output_dir=None,
             plt.savefig(save_path)
             plt.clf()
             print(f"\tSaved attribution heatmap for {method} to {save_path}")
+
             image_path = os.path.join(image_dir, f"{pdb_id}_transformed_sample.png")
             # if pdb_id is average, use the first sample's transformed image for overlay
             if pdb_id == "average":
@@ -466,20 +481,18 @@ def execute_interpretability(pdb_file=None, pdb_directory=None, output_dir=None,
             plt.imsave(overlay_save_path, overlay)
             print(f"Saved attribution overlay for {method} to {overlay_save_path}")
 
+            # This diagnostic masks the selected pixels once, unlike the full deletion curve.
             if blur_based_on_threshold:
-                # validate the attribution results by blurring the pixels with an attribution score above the threshold and checking if the model's confidence in the predicted class decreases significantly
                 blurred_sample = blur_according_to_attribution_results(threshold, sample_tensor, attribution)
             else:
                 blurred_sample = blur_top_n_pixels(blur_top_n, sample_tensor, attribution )
-
-
-
 
             print("\tValidating attribution results by blurring high-attribution pixels and re-evaluating the model's confidence:")
             # save the blurred sample tensor as an RGB .png file for debugging purposes
             plt.imsave(os.path.join(image_dir, f"{pdb_id}_{method}_blurred_sample.png"), blurred_sample.detach().cpu().permute(1, 2, 0).numpy())
             plt.clf()
             print(f"\tSaved blurred sample tensor for {method} as image to {os.path.join(image_dir, f'{pdb_id}_{method}_blurred_sample.png')}")
+
             blurred_logits, blurred_predicted_class = apply_classification(blurred_sample, model, device=device)
             blurred_percentages = torch.nn.functional.softmax(blurred_logits, dim=1) * 100
             blurred_predicted_class_label = class_labels[blurred_predicted_class]
@@ -501,6 +514,7 @@ def execute_interpretability(pdb_file=None, pdb_directory=None, output_dir=None,
             axs[0, 0].imshow(sample_image)
             axs[0, 0].set_title(f"Original Sample\nPredicted: {predicted_class_label}\nConfidence: {percentages[0][predicted_class].item():.2f}%")
             axs[0, 0].axis("off")
+
             axs[0, 1].imshow(spatial_scores.cpu(), cmap="hot", interpolation="nearest")
             axs[0, 1].set_title(f"Attribution Heatmap\n{method}")
             axs[0, 1].axis("off")
@@ -567,6 +581,7 @@ def main():
         method_args=method_args, 
         threshold=args.threshold
     )
+
 
 if __name__ == "__main__":    
     main()

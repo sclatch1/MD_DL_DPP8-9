@@ -63,7 +63,6 @@ def _coords_to_tensor(batch_data, device):
     raise ValueError(f"Unsupported batch data format: {type(batch_data)} with element type {type(batch_data[0]) if isinstance(batch_data, (list, tuple)) and len(batch_data) > 0 else 'N/A'}. Expected tensor or list/tuple of tensors.")
 
 
-
 def _resolve_atom_counts(num_atoms, coords, device):
     """Return one valid-atom count per sample, defaulting to sequence length."""
     # If the batch does not carry atom counts, assume the full sequence length.
@@ -126,7 +125,8 @@ def rotate_coordinates(coords, num_atoms, *, generator=None, directions=None):
             random_vectors = directions if directions is not None else torch.randn(batch_size, 3, **rand_kwargs)
             random_vectors = random_vectors / torch.linalg.norm(random_vectors, dim=1, keepdim=True).clamp_min(1e-8)
 
-            # The cross product gives the rotation axis and the sine of the angle.
+            # For unit directions a and b, v = a \times b is perpendicular to both.
+            # Its length gives sin(theta), and their dot product gives cos(theta).
             v = torch.cross(vectors, random_vectors, dim=1)
             c = (vectors * random_vectors).sum(dim=1)
             s = torch.linalg.norm(v, dim=1)
@@ -134,7 +134,7 @@ def rotate_coordinates(coords, num_atoms, *, generator=None, directions=None):
             axis = torch.zeros_like(v)
             axis[valid_rotation] = v[valid_rotation] / s[valid_rotation].unsqueeze(1)
 
-            # Compute the rotation matrix for each sample using Rodrigues' rotation formula.
+            # Build the skew-symmetric matrix K so Kx = axis \times x.
             kmat = torch.zeros(batch_size, 3, 3, dtype=coords.dtype, device=device)
             kmat[:, 0, 1] = -axis[:, 2]
             kmat[:, 0, 2] = axis[:, 1]
@@ -144,11 +144,13 @@ def rotate_coordinates(coords, num_atoms, *, generator=None, directions=None):
             kmat[:, 2, 1] = axis[:, 0]
             kmat_sq = torch.bmm(kmat, kmat)
             eye = torch.eye(3, dtype=coords.dtype, device=device).unsqueeze(0).expand(batch_size, -1, -1)
-            # K uses normalized axes, so do not divide by sin(theta) squared.
+            # Rodrigues' formula for a unit axis: R = I + sin(theta) K + (1 - cos(theta)) K^2.
+            # Use the identity if the cross product is too small to define an axis.
             rotation = eye + s[:, None, None] * kmat + (1.0 - c)[:, None, None] * kmat_sq
             rotation = torch.where(valid_rotation.view(-1, 1, 1), rotation, eye)
 
-            # Rotate only the real atoms; padded positions stay untouched.
+            # Atoms are rows, so multiply by R^T on the right to rotate the whole
+            # frame with one matrix. Restore padding after the multiplication.
             rotated = torch.bmm(coords, rotation.transpose(1, 2))
             rotated = torch.where(valid_mask, rotated, coords)
 
@@ -168,11 +170,17 @@ def translate_coordinates(coords, num_atoms, *, radius=REFERENCE_TRANSLATION_RAD
     valid_mask = (torch.arange(seq_len, device=coords.device).unsqueeze(0)
                   < n_real.unsqueeze(1)).unsqueeze(-1)
 
+    # Scale the unit-ball point to a target centroid in angstroms.
+    # The radius bounds the centroid's distance from the origin. Atoms can lie farther out.
     if points is None:
         points = _sample_unit_ball_points(batch_size, **rand_kwargs)
     random_points = points * radius
+
     denom = n_real.to(dtype=coords.dtype).unsqueeze(1)
     com = (coords * valid_mask.to(dtype=coords.dtype)).sum(dim=1) / denom
+
+    # Here com is the geometric centroid. Adding the same shift to every atom
+    # moves the centroid to the target while preserving all interatomic distances.
     shifts = random_points - com
     translated = coords + shifts.unsqueeze(1)
     return torch.where(valid_mask, translated, coords)
@@ -181,13 +189,18 @@ def translate_coordinates(coords, num_atoms, *, radius=REFERENCE_TRANSLATION_RAD
 def _sample_unit_ball_points(count, **kwargs):
     directions = torch.randn(count, 3, **kwargs)
     directions = torch.nn.functional.normalize(directions, dim=1)
+    # A ball of radius r occupies a fraction r^3 of the unit ball.
+    # For U uniform on [0, 1], r = U^(1/3) gives uniform sampling by volume.
     return directions * torch.rand(count, 1, **kwargs).pow(1 / 3)
 
 
 def generate_shard_scramble_targets(filename, count):
     """Generate fixed rotation targets and unit-ball offsets once per shard."""
+    # The filename gives a repeatable seed. Each shard row gets the same
+    # targets on every load, even when the training order changes.
     digest = hashlib.sha256(filename.encode()).digest()
     generator = torch.Generator().manual_seed(int.from_bytes(digest[:8], "little"))
+
     directions = torch.randn(count, 3, generator=generator)
     return torch.cat((directions, _sample_unit_ball_points(count, generator=generator)), dim=1)
 
@@ -200,7 +213,11 @@ def _valid_atom_mask(coords, num_atoms):
 def _center_coordinates(coords, num_atoms):
     mask = _valid_atom_mask(coords, num_atoms)
     valid = torch.where(mask, coords, 0.)
+
+    # We calculate the geometric centroid of the molecule by averaging the coordinates of all valid atoms.
     centroid = valid.sum(1, keepdim=True) / mask.sum(1, keepdim=True).clamp_min(1)
+
+    # We then subtract this centroid from every atom.
     centered = torch.where(mask, valid - centroid, 0.)
     return centered
 
@@ -208,17 +225,28 @@ def _center_coordinates(coords, num_atoms):
 def scramble_coordinates(coords, num_atoms, *, seed=None, transforms=None,
                          translation_radius=REFERENCE_TRANSLATION_RADIUS, rotate=True, translate=True):
     """Center each frame, then apply the selected rotation and translation."""
+    # A seed makes on-the-fly sampling reproducible when no targets are supplied.
     generator = _make_seeded_generator(seed, coords.device)
 
-    # Step 1: Center each frame on its valid atoms and zero the padding.
+    # Step 1: Move the centroid c of the N real atoms to the origin.
+    # c = (1/N) \sum_{i=1}^{N} p_i. Subtract c from each atom and zero the padding.
     centered = _center_coordinates(coords, num_atoms)
 
-    # Step 2: Rotate the first-to-second atom vector toward the target direction.
+    # Each frame has six stored values. Split [B, 6] along the columns
+    # (dim=1) into two [B, 3] tensors, where B is the batch size.
+    #   directions = transforms[:, :3]  -> target direction for rotation
+    #   points     = transforms[:, 3:]  -> target centroid in the unit ball
+    # If transforms is None, each enabled helper samples its own target.
     directions, points = (None, None) if transforms is None else transforms.chunk(2, dim=1)
+
+    # Step 2: Rotate the whole frame around the origin so the vector from
+    # atom 1 to atom 2 points in the target direction.
     if rotate:
         centered = rotate_coordinates(centered, num_atoms, generator=generator, directions=directions)
 
-    # Step 3: Translate the centroid to a target point inside the sphere.
+    # Step 3: Place the centroid at t = translation_radius * points.
+    # The full rigid transformation is p_i' = R(p_i - c) + t.
+    # Disabling rotation gives R = I. Disabling translation leaves t = 0.
     if translate:
         return translate_coordinates(centered, num_atoms, radius=translation_radius,
                                      generator=generator, points=points)
@@ -228,7 +256,9 @@ def scramble_coordinates(coords, num_atoms, *, seed=None, transforms=None,
 def _prepare_batch_coordinates(batch, device, scramble, seed=None, *, rotate=True, translate=True):
     coords = _coords_to_tensor(batch["data"], device)
     counts = _resolve_atom_counts(batch.get("num_atoms"), coords, device)
+
     if scramble:
+        # An explicit seed overrides the per-frame transforms stored with the batch.
         transforms = batch.get("transforms") if seed is None else None
         if transforms is not None:
             transforms = transforms.to(device, non_blocking=True)
@@ -243,6 +273,7 @@ def _prepare_batch_coordinates(batch, device, scramble, seed=None, *, rotate=Tru
 @torch.no_grad()
 def compute_training_channel_stats(loader, device, *, scramble=True, rotate=True, translate=True):
     """Fit population moments over positioned training atoms, excluding padding."""
+    # Accumulate one atom count, three channel sums and three sums of squares.
     moments = torch.zeros(7, dtype=torch.float64)
     for batch in loader:
         coords, counts = _prepare_batch_coordinates(
@@ -251,8 +282,11 @@ def compute_training_channel_stats(loader, device, *, scramble=True, rotate=True
         # Positioning zeros padding. Reduce on device and accumulate in float64 on CPU.
         moments += torch.cat((counts.sum().reshape(1), coords.sum((0, 1)),
                               coords.square().sum((0, 1)))).cpu().double()
+
     if moments[0] <= 0 or not torch.isfinite(moments).all():
         raise ValueError("Expected finite training coordinates and at least one atom")
+
+    # Use the population variance and guard against roundoff near zero.
     mean = moments[1:4] / moments[0]
     std = (moments[4:] / moments[0] - mean.square()).clamp_min(0).sqrt()
     return {"mean": mean.tolist(), "std": std.tolist()}
@@ -274,9 +308,11 @@ def prepare_sequence_batch(batch, device, scramble=False, log_every_steps=0, see
 
 
 def pack_xyz_as_image(coords, num_atoms):
+    # Keep atom order so flattening the image recovers the original coordinate sequence.
     atoms = coords[:, :TARGET_PIXELS]
     atoms = torch.where(_valid_atom_mask(atoms, num_atoms), atoms, 0.)
     packed = torch.nn.functional.pad(atoms, (0, 0, 0, TARGET_PIXELS - atoms.size(1)))
+    # Move XYZ to the channel axis expected by the convolutional layers.
     return packed.reshape(len(coords), TARGET_SIZE, TARGET_SIZE, 3).permute(0, 3, 1, 2).contiguous()
 
 

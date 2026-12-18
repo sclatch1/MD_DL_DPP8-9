@@ -17,6 +17,8 @@ from src.utils.resolvers import (
 
 from src.infrastructure.logger import get_logger
 logging = get_logger() 
+
+
 def save_model(model, model_folder, model_name):
     """Save trained weights under model_folder without pickling the model class.
 
@@ -26,11 +28,12 @@ def save_model(model, model_folder, model_name):
     """
     os.makedirs(model_folder, exist_ok=True)
     model_path = os.path.join(model_folder, f"{model_name}.pth")
+
+    # Save the underlying model so compiled and eager checkpoints use the same keys.
     model = getattr(model, '_orig_mod', model)
     torch.save(model.state_dict(), model_path)
     logging.info(f"Saved model state_dict to {model_path}")
     return model_path
-
 
 
 def load_model(model_filepath, device=None, model_class=None, model_args=None):
@@ -54,6 +57,7 @@ def load_model(model_filepath, device=None, model_class=None, model_args=None):
         if model_class is None:
             return checkpoint
 
+        # Accept both wrapped checkpoints and a bare state dictionary.
         state_dict = checkpoint.get("state_dict")
         if state_dict is None:
             state_dict = checkpoint.get("model_state_dict", checkpoint)
@@ -68,11 +72,14 @@ def load_model(model_filepath, device=None, model_class=None, model_args=None):
         f"Unsupported checkpoint type {type(checkpoint)!r} in {model_filepath}. Expected a torch.nn.Module or state dict."
     )
 
+
 def model_name(model_name_prefix):
     """Create a timestamped model directory name from a readable prefix."""
     date = time.strftime("%Y%m%d-%H%M%S")
     model_name = f"{model_name_prefix}_{date}"
     return model_name
+
+
 def get_device():
     """Select CUDA when available, otherwise return CPU with a warning."""
     if torch.cuda.is_available():
@@ -81,6 +88,7 @@ def get_device():
         device = torch.device("cpu")
         print("WARNING: Training on CPU, this may be slow. Consider using a GPU for faster training.")
     return device
+
 
 def get_subset(dataset, fraction, shuffle=True, seed=42):
     """Return a deterministic fraction of a dataset, optionally shuffled."""
@@ -92,12 +100,13 @@ def get_subset(dataset, fraction, shuffle=True, seed=42):
     if shuffle:
         dataset = dataset.shuffle(seed=seed)
     return dataset.select(range(dataset_size))
+
+
 def clear_cache(dataset_dir):
     """Remove Hugging Face dataset cache files from a disk-backed dataset."""
     ds = datasets.load_from_disk(dataset_dir)
     ds.cleanup_cache_files()
     print(f"Cleared cache files in dataset at {dataset_dir}")
-
 
 
 def train_val_test_split(dataset, train_fraction=0.7, val_fraction=0.15, seed=42):
@@ -119,6 +128,7 @@ def train_val_test_split(dataset, train_fraction=0.7, val_fraction=0.15, seed=42
 
     return {"train": train_set, "val": val_set,"test": test_set}
 
+
 def training_phase(model, trainloader, optimizer, criterion, device):
     """Train over a finite dataloader and return aggregate accuracy/loss."""
     model.train()
@@ -126,6 +136,7 @@ def training_phase(model, trainloader, optimizer, criterion, device):
     total = 0
     running_loss = 0.0
     num_batches = 0
+
     for i, batch in enumerate(trainloader, 0):
         inputs, labels = prepare_image_batch(batch, device, scramble=True)
 
@@ -185,17 +196,18 @@ def _train_single_batch_prepared_amp(
     model.train()
     optimizer.zero_grad()
 
-
+    # Compute the loss on the prepared batch before updating the weights.
     outputs = model(inputs)
     loss = criterion(outputs, labels)
+
     loss.backward()
     optimizer.step()
 
+    # Report predictions from the same forward pass that supplied the gradients.
     _, predicted = torch.max(outputs, 1)
     batch_total = labels.size(0)
     batch_correct = (predicted == labels).sum().item()
     return batch_correct, batch_total, loss.item()
-
 
 
 def _safe_len(dataloader):

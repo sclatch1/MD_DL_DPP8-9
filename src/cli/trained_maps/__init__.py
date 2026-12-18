@@ -16,6 +16,7 @@ def load_shards(directory, split, *, start, end):
     for shard in sorted(directory.rglob(f'{split}_shard_*_of_*')):
         if not shard.is_dir():
             continue
+        # Use a half-open range so adjacent jobs can share a shard boundary.
         index = int(shard.name.split('_')[2])
         if (start is None or index >= start) and (end is None or index < end):
             yield from load_images(shard, split)
@@ -27,6 +28,7 @@ def main(argv=None):
     parser.add_argument('--methods', nargs='+', choices=METHODS, default=METHODS)
     parser.add_argument('--shard-start', type=int, help='First physical shard (inclusive)')
     parser.add_argument('--shard-end', type=int, help='Stop before this physical shard')
+
     args = parser.parse_args(argv)
     args.methods = tuple(dict.fromkeys(args.methods))
     loader = partial(load_shards, start=args.shard_start, end=args.shard_end)

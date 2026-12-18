@@ -50,6 +50,8 @@ def _save_summaries(output_dir, summary, per_seed):
     """Report pooled observations, individual seeds and equally weighted seed means."""
     rows = summary.rows()
     save_rows(output_dir / 'summary.safetensors', rows)
+
+    # Average within each seed first so each seed has equal weight in the final summary.
     seed_rows, seed_summary = [], ir.MetricSummary()
     for seed, accumulator in per_seed.items():
         for row in accumulator.rows():
@@ -59,6 +61,7 @@ def _save_summaries(output_dir, summary, per_seed):
                 row['method'],
                 {row['metric']: row['mean'] if row['mean'] is not None else float('nan')},
             )
+
     save_rows(output_dir / 'per_seed_summary.safetensors', seed_rows)
     save_rows(output_dir / 'seed_means_summary.safetensors', seed_summary.rows())
     return rows
@@ -119,6 +122,7 @@ def run_independent_randomization(
     if min(steps, ig_batch_size, perturbations) < 1:
         raise ValueError('Steps and batch sizes must be positive')
 
+    # Record the layer selection and metric settings before processing the first frame.
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=False)
     settings = dict(
@@ -143,20 +147,26 @@ def run_independent_randomization(
         original_reference='Self-comparison repeated per seed; no randomization',
     )
     (output_dir / 'settings.json').write_text(json.dumps(settings, indent=2))
+
     if saliency_output_dir is not None:
         saliency_output_dir = Path(saliency_output_dir)
         saliency_output_dir.mkdir(parents=True, exist_ok=False)
+
+    # Keep one trained reference for all independent resets.
     reference = copy.deepcopy(model).eval()
     device = next(reference.parameters()).device
     options = dict(methods=methods, steps=steps, perturbations=perturbations, ig_batch_size=ig_batch_size)
+
     summary = ir.MetricSummary()
     per_seed = {seed: ir.MetricSummary() for seed in seeds}
     count = 0
 
     for sample_id, sample in enumerate(samples):
+        # Compute the trained explanation once per frame and reuse it across layers and seeds.
         x = sample['images'].to(device)
         print(f'Sample {sample_id}: trained reference', flush=True)
         original = ir.explain(reference, x, target, **options)
+
         name = f'sample_{sample_id:08d}'
         sample_dir = output_dir / name
         sample_dir.mkdir()
@@ -165,16 +175,19 @@ def run_independent_randomization(
         save_maps(trained, original, **sample)
         rows = []
 
+        # Score each reset immediately so the next one can reuse the memory.
         comparisons = ir.independent_resets(reference, x, original, layers, seeds, **options)
         for layer, seed, changed in comparisons:
             if layer != 'original' and save_attributions:
                 save_maps(sample_dir / f'{layer}_seed_{seed}.safetensors',
                           changed, layer=layer, seed=seed)
 
+            # Update both the pooled statistics and the statistics for this seed.
             scores = ir.compare_explanations(original, changed, sample['num_atoms'])
             for method, metrics in scores.items():
                 summary.add(layer, method, metrics)
                 per_seed[seed].add(layer, method, metrics)
+
                 row = _metric_row(
                     sample, sample_id, layer, seed, method, original, changed, metrics
                 )
@@ -183,8 +196,10 @@ def run_independent_randomization(
 
         save_rows(sample_dir / 'metrics.safetensors', rows)
         count += 1
+
     if not count:
         raise ValueError('No samples; run is incomplete')
+
     rows = _save_summaries(output_dir, summary, per_seed)
     (output_dir / 'COMPLETED.json').write_text(
         json.dumps(
@@ -267,6 +282,7 @@ def run_pipeline(args, load_samples):
     model = ir.load_model(checkpoint, args.device)
     if type(model).__name__.lower() != args.model:
         raise ValueError('Checkpoint architecture does not match --model')
+
     layers = args.layers or ir.default_layers(model)
     output = (
         args.output_dir
@@ -275,6 +291,8 @@ def run_pipeline(args, load_samples):
     output.mkdir(parents=True, exist_ok=False)
     print(f'Checkpoint: {checkpoint}\nOutput: {output}\nLayers: {len(layers)}', flush=True)
     torch.manual_seed(ir.DEFAULT_SEED)
+
+    # Keep each split's reference maps and similarity summaries separate.
     for split in dict.fromkeys(args.splits):
         print(f'{split}: saliency maps → layer checks → metric summaries', flush=True)
         samples = islice(load_samples(args.image_dir, split), args.limit or None)

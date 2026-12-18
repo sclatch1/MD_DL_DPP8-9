@@ -10,6 +10,7 @@ import numpy as np
 
 logging = get_logger()
 
+
 def _compute_label_prediction_statistics(labels, predictions, statistics_to_compute):
     stats = {}
     if len(labels) == 0:
@@ -29,6 +30,7 @@ def _compute_label_prediction_statistics(labels, predictions, statistics_to_comp
         stats["confusion_matrix_normalized"] = confusion_matrix(labels, predictions, normalize='true', labels=list(range(5)))
 
     return stats
+
 
 def calculate_fpr_multiclass(conf_matrix):
     """
@@ -53,6 +55,7 @@ def calculate_fpr_multiclass(conf_matrix):
     total = np.sum(conf_matrix)
     fpr = {}
 
+    # Treat each class as positive in turn and pool the remaining classes as negatives.
     for i in range(n_classes):
         tp = conf_matrix[i, i]
         fp = np.sum(conf_matrix[:, i]) - tp
@@ -63,6 +66,7 @@ def calculate_fpr_multiclass(conf_matrix):
     macro_fpr = np.mean(list(fpr.values()))
 
     return macro_fpr
+
 
 def _prepare_evaluation_batch(prepare_batch, data, device, scramble, batch_index):
     if scramble and "transforms" not in data:
@@ -108,6 +112,7 @@ def calculate_statistics(
     log_every_n_batches = max(1, log_every_n_batches)
     interval_batches = interval_frames = interval_correct = 0
     interval_loss = interval_wait = interval_prep = interval_compute = 0.0
+
     dpp_class_examples = {
         "dpp8": {"labels": [], "predictions": []},
         "dpp9": {"labels": [], "predictions": []},
@@ -125,11 +130,13 @@ def calculate_statistics(
                 data = next(batches)
             except StopIteration:
                 break
+
             prep_start = perf_counter()
             interval_wait += prep_start - wait_start
             images, labels = _prepare_evaluation_batch(
                 batch_preparation_fn, data, device, scramble, num_batches
             )
+
             compute_start = perf_counter()
             interval_prep += compute_start - prep_start
 
@@ -139,6 +146,7 @@ def calculate_statistics(
             num_batches += 1
 
             _, predicted = torch.max(outputs.data, 1)
+
             labels_cpu = labels.cpu().numpy()
             predicted_cpu = predicted.cpu().numpy()
 
@@ -171,10 +179,9 @@ def calculate_statistics(
                 interval_batches = interval_frames = interval_correct = 0
                 interval_loss = interval_wait = interval_prep = interval_compute = 0.0
 
-    # statistics -> dpp_class -> accuracy, loss, precision, recall, f1_score, confusion_matrix    
+    # Compute split-wide metrics from all predictions, independent of the logging interval.
     statistics = {}
 
-    
     if "accuracy" in statistics_to_compute:
         statistics["accuracy"] = accuracy_score(all_labels, all_predictions)
     if "loss" in statistics_to_compute:
@@ -199,6 +206,7 @@ def calculate_statistics(
     )
     return statistics
 
+
 def calculate_accuracy_and_loss(
     model,
     dataloader,
@@ -217,10 +225,10 @@ def calculate_accuracy_and_loss(
     model.eval()
 
     with torch.no_grad():
-        # iterate over streaming dataloader
         for batch_idx, data in enumerate(dataloader):
             if max_batches is not None and batch_idx >= max_batches:
                 break
+
             images, labels = _prepare_evaluation_batch(
                 batch_preparation_fn, data, device, scramble, batch_idx
             )
@@ -235,10 +243,12 @@ def calculate_accuracy_and_loss(
             current_loss += loss.item()
             num_batches += 1
 
+    # Weight accuracy by frame count and loss by the number of batches.
     accuracy = correct / max(total, 1)
     current_loss /= max(num_batches, 1)
 
     return accuracy, current_loss
+
 
 def calculate_precision_recall_f1(
     model,
@@ -257,9 +267,11 @@ def calculate_precision_recall_f1(
         for batch_idx, data in enumerate(dataloader):
             if max_batches is not None and batch_idx >= max_batches:
                 break
+
             images, labels = batch_preparation_fn(data, device, scramble=False)
             outputs = model(images)
             _, predicted = torch.max(outputs.data, 1)
+
             all_labels.extend(labels.cpu().numpy())
             all_predictions.extend(predicted.cpu().numpy())
 
@@ -269,6 +281,7 @@ def calculate_precision_recall_f1(
     conf_matrix = confusion_matrix(all_labels, all_predictions,normalize='true', labels=list(range(5)))
 
     return precision, recall, f1, conf_matrix
+
 
 def all_statistics(
     model,

@@ -10,6 +10,7 @@ import torch.nn.functional as F
 # Rotary embeddings
 # ------------------------------------------------------------
 
+
 class RotaryEmbedding(nn.Module):
     """Generate sinusoidal rotary embeddings for attention head positions."""
 
@@ -41,6 +42,7 @@ def apply_rotary(x, cos, sin):
 # RMSNorm (better than LayerNorm for transformers++)
 # ------------------------------------------------------------
 
+
 class RMSNorm(nn.Module):
     """Root-mean-square normalization used by transformer blocks."""
 
@@ -58,6 +60,7 @@ class RMSNorm(nn.Module):
 # ------------------------------------------------------------
 # SwiGLU FFN
 # ------------------------------------------------------------
+
 
 class SwiGLU(nn.Module):
     """Gated feed-forward projection using the SiLU activation."""
@@ -89,6 +92,7 @@ class SwiGLU(nn.Module):
 # approximated as:
 #   phi(Q)(phi(K)^T V)
 # ------------------------------------------------------------
+
 
 class LinearAttention(nn.Module):
     """Linear-complexity attention approximation for long sequences."""
@@ -124,7 +128,6 @@ class LinearAttention(nn.Module):
         q = q.view(B, N, self.heads, self.head_dim)
         k = k.view(B, N, self.heads, self.head_dim)
         v = v.view(B, N, self.heads, self.head_dim)
-
 
         q = self.phi(q)
         k = self.phi(k)
@@ -163,6 +166,7 @@ class LinearAttention(nn.Module):
         out = out.reshape(B, N, -1)
 
         return self.out(out)
+
 
 class SPDAAttention(nn.Module):
     """Scaled dot-product multi-head attention using PyTorch SDPA kernels."""
@@ -255,6 +259,7 @@ class SPDAAttention(nn.Module):
 #   - Linear attention
 # ------------------------------------------------------------
 
+
 class TransformerBlock(nn.Module):
     """Pre-normalized attention and SwiGLU residual block."""
 
@@ -293,6 +298,7 @@ class TransformerBlock(nn.Module):
 #
 # Small by default for long seqs (~25k)
 # ------------------------------------------------------------
+
 
 class LongSequenceAtomTransformer(nn.Module):
     """Classify normalized atom sequences with masked attention pooling.
@@ -355,30 +361,22 @@ class LongSequenceAtomTransformer(nn.Module):
         returns:
             Tensor of shape [B, num_classes]
         """
+        # Encode each XYZ triplet as one token and propagate context across the frame.
         x = self.input_proj(inputs)
-
         for layer in self.layers:
             x = layer(x)
-
         x = self.norm(x)
 
-
-        # ----------------------------------------------------
-        # infer padding mask from zero coordinates
-        # ----------------------------------------------------
+        # Infer padding from zero coordinates before pooling the sequence.
         valid = (inputs.abs().sum(dim=-1) > 1e-8)
-        # ----------------------------------------------------
-        # masked attention pooling
-        # ----------------------------------------------------
 
+        # Mask padding before softmax so attention weights are distributed across valid atoms.
         attn = self.pool(x).squeeze(-1)
-
         attn = attn.masked_fill(~valid, -1e9)
-
         attn = F.softmax(attn, dim=1)
-
         attn = attn.unsqueeze(-1)
 
+        # Combine the weighted tokens into one frame representation.
         x = (x * attn).sum(dim=1)
         return self.head(x)
 

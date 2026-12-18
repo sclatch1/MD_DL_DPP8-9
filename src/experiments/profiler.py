@@ -15,8 +15,7 @@ def profile_model(model, dataloader, criterion, optimizer):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model.to(device)
     train_iter = iter(dataloader)
-    
-    
+
     # warmup — let compile finish (usually 2–5 iterations)
     for batch in range(10):
         try:
@@ -39,11 +38,13 @@ def profile_model(model, dataloader, criterion, optimizer):
         batch_total = labels.size(0)
         batch_correct = (predicted == labels).sum().item()
     
+    # Record only the measured iterations, after warming up the model.
     with profile(
         activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA],
         record_shapes=True,
         profile_memory=True,
         with_stack=True) as prof:
+
         for _ in range(10):  # Profile a few steps
             
             try:
@@ -76,7 +77,8 @@ def profile_model(model, dataloader, criterion, optimizer):
     filepath = f"/project_antwerp/MD_DL_DPP8-9/output/profiling/{model_name}_trace.json"
     prof.export_chrome_trace(filepath)
     print(f"Trace exported to {filepath}")
-        
+
+
 if __name__ == "__main__":
     # load dotenv variables for HuggingFace API token
     from dotenv import load_dotenv

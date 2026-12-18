@@ -8,12 +8,14 @@ from src.training.training_setup import train_model
 
 
 def dcnn_config(*, normalize, scramble, scramble_eval=None, rotate=True, translate=True, seed=None):
+    # Share the architecture and preprocessing defaults with the tuning trials.
     return TrainingConfig(
         seed=seed,
         normalize=normalize,
         scramble=scramble,
         rotate=rotate, translate=translate,
         scramble_eval=scramble if scramble_eval is None else scramble_eval,
+
         model_class=DCNN,
         model_args={
             "growth_rate": 48,
@@ -25,6 +27,7 @@ def dcnn_config(*, normalize, scramble, scramble_eval=None, rotate=True, transla
             "feature_dropout_rate": 0.15,  # dropout in dense layers
             "transition_dropout_rate": 0.1,  # dropout in transition layers
         },
+
         batch_size=256,
         dataset_size=1.0,  # Use the full dataset
         time_limit=86400*4,  # 96 hours
@@ -50,6 +53,7 @@ if __name__ == "__main__":
                         help="Scramble evaluation frames (defaults to the training setting).")
     args = parser.parse_args()
 
+    # Score both held-out splits with the checkpoint selected by validation loss.
     train_model(dcnn_config(normalize=args.normalize, scramble=args.scramble,
                             rotate=args.rotate, translate=args.translate, seed=args.seed,
                             scramble_eval=args.scramble_eval), "DCNN", test_splits=("test", "external"))

@@ -6,6 +6,7 @@ from safetensors import safe_open
 import torch
 from src.training.batch_preprocessing import generate_shard_scramble_targets
 
+
 class SafetensorsDataset(torch.utils.data.Dataset):
     """Load ``data``, ``labels``, and ``num_atoms`` from one safetensors file.
 
@@ -40,7 +41,8 @@ class SafetensorsDataset(torch.utils.data.Dataset):
         """Return the number of samples in the backing file."""
         self._load()
         return len(self._tensors['data'])
-    
+
+
 class ShardedSafetensorsDataset(torch.utils.data.Dataset):
     """Read a fraction of sharded safetensors with one-shard caching.
 
@@ -75,6 +77,7 @@ class ShardedSafetensorsDataset(torch.utils.data.Dataset):
             with safe_open(shard_path, framework="pt", device="cpu") as f:
                 shard_size = f.get_tensor("data").shape[0]
 
+            # A fractional split can end partway through its last shard.
             remaining = self.total_samples - len(self.shard_for_sample)
             take = min(shard_size, remaining)
             if take > 0:
@@ -99,9 +102,12 @@ class ShardedSafetensorsDataset(torch.utils.data.Dataset):
             with safe_open(shard_path, framework="pt", device="cpu") as f:
                 for key in f.keys():
                     self._cached_shard[key] = f.get_tensor(key)
+
+            # Generate poses in file order so shuffling never changes a frame's transform.
             self._transforms = generate_shard_scramble_targets(os.path.basename(shard_path), len(self._cached_shard["data"]))
             self._cached_shard_idx = shard_idx
         
+        # Convert the global frame index to an offset in the cached shard.
         local_idx = idx - self.shard_start_idx[shard_idx]
         
         return {

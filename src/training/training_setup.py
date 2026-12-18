@@ -17,7 +17,9 @@ from src.training.training_loop import training_loop
 import torch.nn as nn
 import os
 from src.infrastructure.logger import init_logger, get_logger, DEBUG as LOGGING_DEBUG
+
 logging = get_logger() 
+
 
 def _is_cuda_oom_error(exc: BaseException) -> bool:
     """Return True when exception indicates a CUDA OOM condition."""
@@ -34,6 +36,7 @@ def _is_cuda_oom_error(exc: BaseException) -> bool:
         )
     )
 
+
 def _cleanup_cuda_memory():
     """Release cached CUDA memory between retries."""
     gc.collect()
@@ -43,9 +46,6 @@ def _cleanup_cuda_memory():
             torch.cuda.ipc_collect()
         except Exception:
             pass
-
-
-
 
 
 def save_results(model_state_dict, model_dir: str, model_name: str, metrics):
@@ -71,7 +71,9 @@ def _warmup_with_batch_fn(model, dataloader, optimizer, criterion, device, batch
         except StopIteration:
             break
         fetch_elapsed = (datetime.now() - fetch_start).total_seconds()
+
         step_start = datetime.now()
+        # Run forward and backward to warm up compilation without stepping the optimizer.
         model.train()
         inputs, labels = batch_preparation_fn(batch, device, scramble=scramble)
         optimizer.zero_grad(set_to_none=True)
@@ -79,10 +81,12 @@ def _warmup_with_batch_fn(model, dataloader, optimizer, criterion, device, batch
         loss = criterion(outputs, labels)
         loss.backward()
         optimizer.zero_grad(set_to_none=True)
+
         step_elapsed = (datetime.now() - step_start).total_seconds()
         logging.info(f"Warmup step {step_idx + 1}/{steps}: fetch={fetch_elapsed:.2f}s, train_step={step_elapsed:.2f}s")
     if torch.cuda.is_available():
         torch.cuda.synchronize()
+
 
 def initialize_run_directory(model_name):
     """Create model directory and setup logging"""
@@ -91,7 +95,7 @@ def initialize_run_directory(model_name):
     model_dir = os.path.join(output_dir, "models", f"{model_name}", time_string)
     os.makedirs(model_dir, exist_ok=True)
     return model_dir
-    
+
 
 def seed_training(seed: int):
     """Restart training RNGs before model initialisation, including on OOM retries."""
@@ -107,19 +111,20 @@ def train_model(config: TrainingConfig, model_name: str, *, validation_only=Fals
     if validation_only:
         test_splits = ()
 
-    # Setup
+    # Create one run directory shared by all batch-size retries.
     run_dir = initialize_run_directory(model_name)
     logger = init_logger(model_dir=run_dir, log_mode=LOGGING_DEBUG, log_file="debug.log")
     logger.info(f"Starting training for {model_name} with, saving to {run_dir}")
     logger.info(f"Training configuration: {config}")
     logger.info(f"Weight Decay: {config.weight_decay}, Learning Rate: {config.learning_rate}")
     logger.info(f"Max Num Epochs: {config.max_nr_epochs}")
-    # Initialize the cache manager
+
     dotenv_manager = dotenvManager()
-    # Determine the maximum number of retries for OOM errors
+
     max_retries = max(0, int(config.oom_max_retries)) if config.oom_retry_enabled else 0
     attempt = 0
     training_result = None
+
     try:
         while True:
             model = None
@@ -132,23 +137,26 @@ def train_model(config: TrainingConfig, model_name: str, *, validation_only=Fals
                 dataloaders = initialize_dataloaders(
                     config, dotenv_manager=dotenv_manager, splits=["train", "val", *test_splits],
                 )
+
                 device = get_device()
+
+                # Fit XYZ statistics on the training loader once and reuse them across splits.
                 if config.normalize and config.channel_stats is None:
                     config.channel_stats = compute_training_channel_stats(
                         dataloaders["train"], device, scramble=config.scramble,
                         rotate=config.rotate, translate=config.translate,
                     )
                     logger.info(f"Training XYZ statistics = {config.channel_stats}")
+
+                # Save the fitted statistics alongside the checkpoint for later inference.
                 config.save(run_dir)
                 batch_preparation_fn = config.configure_batch_preparation(config.batch_preparation_fn)
 
-                # Setup training
+                # Build the loss and optimizer for this attempt's fresh model.
                 criterion = config.criterion()
                 if isinstance(criterion, nn.Module):
                     criterion = criterion.to(device)
                 optimizer = config.optimizer(model.parameters(), lr=config.learning_rate, weight_decay=config.weight_decay)
-                
-                
 
                 # Set up device and CUDA settings before moving model to device
                 if device.type == "cuda":
@@ -179,7 +187,7 @@ def train_model(config: TrainingConfig, model_name: str, *, validation_only=Fals
                     else:
                         logger.info("Skipping explicit compile warmup (compile_warmup_steps=0).")
 
-                # Train the model
+                # Train until the epoch limit, time budget or early stopping condition is reached.
                 model_state_dict, nr_epochs, metrics = training_loop(
                     model=model,
                     model_folder=run_dir,
@@ -198,8 +206,11 @@ def train_model(config: TrainingConfig, model_name: str, *, validation_only=Fals
                     scramble_eval=config.scramble_eval,
                     time_limit=config.time_limit
                 )
-                # After training, restore the model state to the best checkpoint for testing and saving results
+
+                # Restore the lowest validation loss checkpoint before scoring any held-out data.
                 getattr(model, "_orig_mod", model).load_state_dict(model_state_dict)
+
+                # Tuning trials evaluate validation only and leave both test splits untouched.
                 if validation_only:
                     validation = calculate_statistics(
                         model, dataloaders["val"], criterion, device,
@@ -225,13 +236,13 @@ def train_model(config: TrainingConfig, model_name: str, *, validation_only=Fals
                             log_every_n_batches=config.log_every_n_batches,
                             scramble=config.scramble_eval,
                         )
-                # Save the model and metrics after training and testing
+
+                # Save the selected weights together with the complete metric history.
                 save_results(model_state_dict, run_dir, model_name, metrics)
                 logger.info("Training complete.")
-                # Return the training result with relevant metrics and configuration
+
                 best_validation_accuracy = max(metrics.validation_accuracy) if metrics.validation_accuracy else None
                 best_validation_loss = min(metrics.validation_loss) if metrics.validation_loss else None
-                # Return a dictionary containing the training results, including run directory, number of epochs, best validation metrics, final validation metrics, and the training configuration.
                 training_result = {
                     "run_dir": run_dir,
                     "nr_epochs": nr_epochs,
@@ -244,8 +255,8 @@ def train_model(config: TrainingConfig, model_name: str, *, validation_only=Fals
                 if validation_only:
                     training_result["validation_at_best_loss"] = validation
                 break
-            # Handle CUDA OOM errors and retry with reduced batch size if configured to do so 
             except Exception as exc:
+                # Retry only recoverable CUDA memory failures within the configured budget.
                 is_oom = _is_cuda_oom_error(exc)
                 can_retry = (
                     is_oom
@@ -254,41 +265,37 @@ def train_model(config: TrainingConfig, model_name: str, *, validation_only=Fals
                     and attempt < max_retries
                     and config.batch_size > max(1, int(config.min_batch_size))
                 )
-                #  If the exception is not a CUDA OOM error or if retries are exhausted, re-raise the exception to propagate it up the call stack.
+
                 if not can_retry:
                     raise
-                # If a CUDA OOM error occurred and retries are allowed, reduce the batch size and retry training.
+
+                # Restart training with half the batch size, respecting the configured lower bound.
                 old_batch_size = int(config.batch_size)
                 new_batch_size = max(int(config.min_batch_size), old_batch_size // 2)
-                # If the new batch size is not smaller than the old batch size, raise an error to prevent an infinite loop of retries.
                 if new_batch_size >= old_batch_size:
                     raise
-                # Log the OOM error and the new batch size, update the configuration, and clean up CUDA memory before retrying.
+
                 attempt += 1
                 logger.info(
                     f"CUDA OOM detected (attempt {attempt}/{max_retries}). "
                     f"Reducing batch size from {old_batch_size} to {new_batch_size} and retrying..."
                 )
-                # Update the configuration with the new batch size for the next training attempt.
+
                 config.batch_size = new_batch_size
-                # Clean up CUDA memory before retrying to free up resources for the next attempt.
                 _cleanup_cuda_memory()
+
             except SystemExit as e:
-                # Catch and log unexpected SystemErrors that may occur during training (e.g., from torch.compile internals).
                 logger.info(f"Job halted with exit code {e.code}")
-                # Re-raise to allow external handlers (e.g., job schedulers) to detect the exit condition.
                 raise
             finally:
-                # Ensure that model and dataloaders are deleted to free up memory, and perform CUDA memory cleanup.
+                # Release this attempt's model and loaders before constructing replacements.
                 if model is not None:
                     del model
                 if dataloaders is not None:
                     del dataloaders
                 _cleanup_cuda_memory()
     except Exception as final_exc:
-        # If training fails after all retries, log the failure and raise the final exception to propagate it up the call stack.
         logger.info(f"Training failed after {attempt} attempt(s) with batch size {config.batch_size}.")
         raise final_exc
-    # Return the training result dictionary containing relevant metrics and configuration for further analysis or reporting.
     return training_result
 

@@ -27,6 +27,7 @@ from src.interpretability.sanity_config import (
     OCCLUSION_WINDOW,
 )
 
+
 def main():
     """Generate raw attributions and PNG previews for images in one split."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -39,7 +40,6 @@ def main():
     parser.add_argument('--perturbations', type=int, default=DEFAULT_PERTURBATIONS)
     parser.add_argument('--device', default=DEFAULT_DEVICE)
     args = parser.parse_args()
-
 
     if args.output_dir.exists():
         parser.error('Use a new output directory')
@@ -60,11 +60,14 @@ def main():
     (args.output_dir / 'settings.json').write_text(json.dumps(settings, indent=2))
 
     processed = 0
+
+    # Explain the model's predicted class for each frame in file order.
     for i, sample in enumerate(islice(samples, args.limit) if args.limit else samples):
         x = sample['images'].to(args.device)
         result = explain(model, x, steps=args.steps, perturbations=args.perturbations)
         target = result.target
         print(f'Sample {i + 1}: label={sample["label"]}, target={target}', flush=True)
+        # Keep the raw signed maps separate from the magnitude previews.
         results = result.maps
         target_file = args.output_dir / f'sample_{i:03d}.pt'
         temporary = target_file.with_suffix('.part')

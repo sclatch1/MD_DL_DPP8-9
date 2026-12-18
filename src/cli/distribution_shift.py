@@ -42,10 +42,12 @@ def extract(model, head, prepare, dataset, device, scramble, limit, batch_size, 
     loader = DataLoader(Subset(dataset, indices.tolist()), batch_size=batch_size)
     features, logits, labels = [], [], []
 
+    # Capture the features entering the classifier before it reduces them to logits.
     def capture(module, inputs):
         features.append(inputs[0].detach().cpu())
 
     model.eval()
+
     handle = head.register_forward_pre_hook(capture)
     try:
         for batch in loader:
@@ -57,6 +59,7 @@ def extract(model, head, prepare, dataset, device, scramble, limit, batch_size, 
     x, scores = torch.cat(features), torch.cat(logits)
     if not torch.isfinite(x).all() or not torch.isfinite(scores).all():
         raise ValueError("Non-finite embeddings or logits")
+
     probabilities = scores.softmax(1)
     confidence, predictions = probabilities.max(1)
     return dict(frame_indices=indices, embeddings=x, labels=torch.cat(labels).long().flatten(),
@@ -84,8 +87,11 @@ def analyze(samples, seed):
     x, labels = train["embeddings"], train["labels"]
     if len(x) < 2:
         raise ValueError("PCA needs at least two sampled training frames")
+
+    # Fit class centers and the projection on training embeddings only.
     ids = labels.unique(sorted=True)
     centers = torch.stack([x[labels == i].mean(0) for i in ids])
+
     # A collapsed representation has no explained variance or meaningful axes.
     if torch.equal(x, x[:1].expand_as(x)):
         mean, axes, ratios = x[0].clone(), x.new_zeros(2, x.size(1)), x.new_zeros(2)
@@ -94,6 +100,8 @@ def analyze(samples, seed):
         mean, axes, ratios = map(torch.tensor, (pca.mean_, pca.components_, pca.explained_variance_ratio_))
     tensors = dict(pca_mean=mean, pca_components=axes.contiguous(), pca_explained_variance_ratio=ratios,
                    centroid_class_ids=ids, train_centroids=centers)
+
+    # Project every split onto the same axes for comparison.
     summary = {}
     for split, data in samples.items():
         features = data["embeddings"]
@@ -106,6 +114,7 @@ def analyze(samples, seed):
                               true_counts=torch.bincount(true, minlength=len(CLASSES)).tolist(),
                               prediction_counts=torch.bincount(pred, minlength=len(CLASSES)).tolist())
         tensors.update({f"{split}.{key}": value.contiguous() for key, value in data.items()})
+
     report = dict(classes=CLASSES, splits=summary, pca_explained_variance_ratio=ratios.tolist(),
                   centroid_class_ids=ids.tolist(), test_vs_external=compare(samples["test"], samples["external"]))
     return tensors, report
@@ -130,6 +139,8 @@ def main():
     output = args.output_dir or args.checkpoint.parent / f"distribution_shift_{args.checkpoint.stem}"
     if output.exists() and (not output.is_dir() or any(output.iterdir())):
         parser.error("Choose a new or empty --output-dir")
+
+    # Recover the feature extractor and input preprocessing from the same run.
     config_path = args.config or args.checkpoint.with_name("training_config.json")
     config = TrainingConfig.load(str(config_path))
     if config.model_class not in HEADS:
@@ -138,6 +149,7 @@ def main():
     device = torch.device(args.device)
     model = load_model(str(args.checkpoint), device, config.model_class, config.model_args)
     layer = HEADS[config.model_class]
+
     samples = {}
     for offset, split in enumerate(("train", "test", "external")):
         dataset = ShardedSafetensorsDataset(str(args.cache_dir), split, fraction=config.dataset_size)

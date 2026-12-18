@@ -195,10 +195,7 @@ def _materialize_shard_absolute(start, end):
     return data_np, labels_np, num_atoms_np
 
 
-
-
 def print_huggingface_cache_info():
-
 
     print("=== Hugging Face cache configuration ===")
     print("HF_HOME:", os.environ.get("HF_HOME"))
@@ -207,6 +204,7 @@ def print_huggingface_cache_info():
     print("\n=== Effective runtime paths ===")
     print("Hub cache:", constants.HF_HUB_CACHE)
     print("Hub home:", constants.HF_HOME)
+
 
 def load_from_disk(dataset_path, splits=None) -> datasets.DatasetDict:
     """Load a previously saved dataset from disk."""
@@ -228,8 +226,6 @@ def load_from_disk(dataset_path, splits=None) -> datasets.DatasetDict:
 
     # Keep only the requested splits.
     dataset_dict = datasets.DatasetDict(loaded_splits)
-
-
 
     logging.info(
         f"Dataset loaded successfully. Splits: {list(dataset_dict.keys())}"
@@ -270,6 +266,7 @@ def _download_dataset(dataset_path, splits=None) -> datasets.DatasetDict:
         dataset_dict = datasets.DatasetDict({splits[0]: dataset_dict})
     return dataset_dict
 
+
 def calculate_sample_size(sample, prefix="sample"):
     """Recursively estimate sample size in bytes and print per-field breakdown."""
     # Arrays are the primary payload type written to safetensors.
@@ -302,6 +299,7 @@ def calculate_sample_size(sample, prefix="sample"):
     # Fallback: estimate scalar/object size from its UTF-8 representation.
     size = len(str(sample).encode("utf-8"))  # Rough estimate for scalar/object data.
     return size
+
 
 def _save_split_as_safetensors_memory_efficient(dataset_dict, split, cache_path, shard_size=5000, total_nr_workers=1):
     """
@@ -339,6 +337,7 @@ def _save_split_as_safetensors_memory_efficient(dataset_dict, split, cache_path,
     global _WORKER_DATASET_SPLIT
     _WORKER_DATASET_SPLIT = dataset_dict[split]
     print(f"Worker dataset split exposed for {split} with {len(_WORKER_DATASET_SPLIT)} samples")
+
     for shard_idx in range(n_shards):
         _raise_if_stop_requested(f"split {split} shard loop")
         start = shard_idx * shard_size
@@ -362,6 +361,7 @@ def _save_split_as_safetensors_memory_efficient(dataset_dict, split, cache_path,
                     os.remove(shard_path)
                 except Exception:
                     logging.warning(f"  Failed to remove corrupted shard {shard_path}; will attempt to overwrite.")
+
         _write_safetensor_shard_from_worker_split(
             shard_idx,
             n_shards,
@@ -374,8 +374,7 @@ def _save_split_as_safetensors_memory_efficient(dataset_dict, split, cache_path,
     # Clear the global reference once saving is complete so the worker state does
     # not accidentally linger for later operations in the same process.
     _WORKER_DATASET_SPLIT = None
-        
-    
+
     # Store a tiny metadata file next to the shards so downstream code can inspect
     # the split without scanning every safetensors file.
     metadata = {
@@ -420,8 +419,10 @@ def _encode_and_pack_batch(batch):
     batch_size = len(data)
     packed = np.zeros((batch_size, TARGET_PIXELS, 3), dtype=np.float32)
     num_atoms = np.zeros((batch_size,), dtype=np.int16)
+
     for i, coords in enumerate(data):
         arr = np.asarray(coords, dtype=np.float32)
+
         # Accept both flattened and 2D coordinate representations and normalize
         # them into an ``(n_atoms, 3)`` array.
         if arr.ndim == 1:
@@ -429,8 +430,7 @@ def _encode_and_pack_batch(batch):
         elif arr.ndim != 2 or arr.shape[1] != 3:
             arr = arr.reshape(-1, 3)
 
-        # Truncate or pad each sample to the fixed target length expected by the
-        # model training code.
+        # Keep the valid prefix length so downstream masks can exclude zero padding.
         n = min(arr.shape[0], TARGET_PIXELS)
         if n > 0:
             packed[i, :n, :] = arr[:n, :]
@@ -440,6 +440,7 @@ def _encode_and_pack_batch(batch):
     if labels is not None:
         result["labels"] = encoded
     return result
+
 
 def _is_host_oom_error(exc: BaseException) -> bool:
     """Return True for common CPU/host-memory OOM failures."""
@@ -496,6 +497,7 @@ def _is_map_worker_crash_error(exc: BaseException) -> bool:
         current = current.__cause__ or current.__context__
 
     return False
+
 
 def prepare_safetensors(splits=["train", "val", "test", "external"], \
                         initial_batch_size=1024, skip_existing_cache=True,dataset_path="/project_antwerp/dataset/temp/streaming_pdb_dataset/",\
@@ -574,6 +576,8 @@ def prepare_safetensors(splits=["train", "val", "test", "external"], \
                     continue
                 else:
                     raise 
+
+        # Retry writes independently of the completed encoding pass.
         while True:
             _raise_if_stop_requested(f"split {split} safetensor save")
             try:
@@ -594,15 +598,16 @@ def prepare_safetensors(splits=["train", "val", "test", "external"], \
                 # show the traceback for debugging
                 traceback.print_exc()
                 if (_is_host_oom_error(e) or _is_map_worker_crash_error(e)) and shard_size > 1:
-                    # If saving fails because the process pool is too aggressive, back
-                    # off by halving the shard size
+                    # Reduce the number of frames materialized in a single shard.
                     logging.error(f"Host-memory OOM during safetensors save for {split} split. Reducing shard size and retrying...")
                     shard_size = max(1, (3*shard_size) // 4)
                     logging.error(f"\tNew shard size: {shard_size}")
                     continue
                 else:
                     raise
+
         logging.info(f"\t\tFinished processing {split} split. Cached safetensors available at {safetensors_filepath}.")
+
     logging.info("All splits processed and cached as safetensors.")
 
 

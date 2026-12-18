@@ -39,21 +39,20 @@ class SCNN(AbstractNNModel):
         self.fc3 = nn.Linear(84, 5)
 
     def forward(self, x):
-        # First conv block: convolution -> ReLU activation -> max pooling
+        # Extract spatial features from the XYZ grid, pooling after each convolution.
         x = self.pool(F.relu(self.conv1(x)))
-        # Second conv block: convolution -> ReLU activation -> max pooling
         x = self.pool(F.relu(self.conv2(x)))
-        # Flatten all dimensions (creates 1D-tensor with all values of all output maps in one row) except the batch dimension (separate input entries stay in separate rows)
+
+        # Flatten each frame separately before the fully connected layers.
         x = torch.flatten(x, 1)
-        # First fully connected layer with ReLU activation
         x = F.relu(self.fc1(x))
-        # Second fully connected layer with ReLU activation
         x = F.relu(self.fc2(x))
-        # Apply dropout for regularization during training
+
+        # Dropout is active only during training. Return logits for the loss and attribution methods.
         x = self.dropout(x)
-        # Output layer (no activation - raw logits for classification)
         x = self.fc3(x)
         return x
+
     def input_shape(self):
         # Return the expected input shape for the model (excluding batch dimension)
         return 3, 168, 168  # Assuming input images are 168x168 RGB (3 channels)

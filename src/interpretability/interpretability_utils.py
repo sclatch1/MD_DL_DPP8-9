@@ -19,6 +19,7 @@ from src.utils.resolvers import (
     _resolve_model_class,
 )
 
+
 def solve_methods(interpreter: CaptumInterpreter, method_args) -> dict[str, Callable]:
     """
     Resolve a method string to the corresponding interpretability method.
@@ -119,6 +120,7 @@ class CaptumInterpreter:
         if reduce_dim is not None:
             summarized = summarized.sum(dim=reduce_dim)
 
+        # Scale each sample independently for display, keeping the raw maps available for analysis.
         if normalize:
             denom = summarized.amax(dim=tuple(range(1, summarized.ndim)), keepdim=True)
             summarized = summarized / (denom + 1e-12)
@@ -128,6 +130,7 @@ class CaptumInterpreter:
     def _resolve_target(self, outputs: torch.Tensor, target: int | torch.Tensor | None) -> int | torch.Tensor:
         if target is not None:
             return target
+
         if outputs.ndim == 1:
             return 0
         return outputs.argmax(dim=1)
@@ -153,6 +156,7 @@ class CaptumInterpreter:
             outputs = self.model(inputs)
             resolved_target = self._resolve_target(outputs, target)
 
+            # The convergence delta compares summed attributions with the change in target score.
             if return_convergence_delta:
                 attributions, delta = ig.attribute(
                     inputs,
@@ -163,6 +167,7 @@ class CaptumInterpreter:
                     internal_batch_size=internal_batch_size,
                     return_convergence_delta=True,
                 )
+
                 return AttributionResult(
                     attributions=attributions,
                     method="integrated_gradients",
@@ -198,6 +203,7 @@ class CaptumInterpreter:
         with torch.enable_grad():
             outputs = self.model(inputs)
             resolved_target = self._resolve_target(outputs, target)
+
             attributions = saliency.attribute(
                 inputs,
                 target=resolved_target,
@@ -221,12 +227,15 @@ class CaptumInterpreter:
     ) -> AttributionResult:
         self._prepare_model()
         ablator = Occlusion(self.model)
+
         with torch.enable_grad():
             outputs = self.model(inputs)
         resolved_target = self._resolve_target(outputs, target)
+
         # Computes occlusion attribution, ablating each patch_size x patch_size patch
         # shifting in each direction by the default of 1.
         attributions = ablator.attribute(inputs, target=resolved_target, sliding_window_shapes=(1, patch_size, patch_size), strides=(1, shift_size, shift_size), perturbations_per_eval=perturbations_per_eval)
+
         return AttributionResult(
             attributions=attributions,
             method="occlusion",

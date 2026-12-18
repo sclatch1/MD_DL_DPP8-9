@@ -25,6 +25,8 @@ def main():
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--config", type=Path, required=True, help="Model training_config.json")
     args = parser.parse_args()
+
+    # Use the training statistics and transformation settings saved with the checkpoint.
     config = json.loads(args.config.read_text())
     rotate = config.get("rotate", True)
     translate = config.get("translate", True)
@@ -38,10 +40,10 @@ def main():
     source = args.input_dir.resolve()
     output = args.output_dir.resolve()
 
-
     files = sorted(source.rglob("*.safetensors"))
     if not files:
         parser.error(f"No safetensors files found in {source}")
+
     # Refuse to mix a new conversion with existing output.
     if output.exists() and (not output.is_dir() or any(output.iterdir())):
         parser.error("--output-dir must be new or empty")
@@ -54,20 +56,28 @@ def main():
                 keys = ("data", "labels", "num_atoms")
                 if not set(keys).issubset(f.keys()):
                     raise ValueError(f"{path} is missing one of {keys}")
+
+                # Choose the split's scrambling policy once and generate transforms for the full shard.
                 count = f.get_slice("data").get_shape()[0]
                 is_train = path.name.startswith("train_shard_") or "train" in path.relative_to(source).parts
                 scramble = config["scramble" if is_train else "scramble_eval"]
                 transforms = generate_shard_scramble_targets(path.name, count)
+
                 destination = output / path.relative_to(source).with_suffix("")
                 destination.mkdir(parents=True, exist_ok=True)
+
                 for start in range(0, count, args.batch_size):
                     end = min(start + args.batch_size, count)
                     batch = {key: f.get_slice(key)[start:end] for key in keys}
                     batch["transforms"] = transforms[start:end]
+
+                    # Pack XYZ into pixels using the same preprocessing function as training.
                     images, labels = prepare_image_batch(
                         batch, device="cpu", scramble=scramble, channel_stats=stats,
                         rotate=rotate, translate=translate,
                     )
+
+                    # Publish the batch only after writing its tensors and preprocessing metadata.
                     target = destination / f"batch_{start:07d}_{end:07d}.safetensors"
                     temporary = target.with_suffix(".part")
                     save_file(

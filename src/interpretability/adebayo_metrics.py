@@ -134,6 +134,8 @@ def similarity_metrics(original, randomized, num_atoms):
     height, width = original.shape[2:]
     if not 0 < num_atoms <= height * width:
         raise ValueError('Invalid num_atoms')
+
+    # Flatten only valid coordinates for rank correlations. Spatial metrics need the grid.
     a = original.detach().cpu().double().numpy()[0]
     b = randomized.detach().cpu().double().numpy()[0]
     mask = (np.arange(height * width) < num_atoms).reshape(height, width)

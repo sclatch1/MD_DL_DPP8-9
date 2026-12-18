@@ -44,6 +44,8 @@ def model_testing(
         scramble=scramble,
     )
     statistics["scramble"] = scramble
+
+    # Use the training label order for both axes of the confusion matrix.
     labelencoder = LabelEncoder()
     label_classes = labelencoder.get_classes()
     get_logger().info(
@@ -60,14 +62,14 @@ def model_testing(
     with open(os.path.join(output_dir, "statistics.txt"), "w") as f:
         print("Statistics:", file=f)
         print(statistics, file=f)
-            
 
-
+    # Plot raw counts alongside class-normalized rates.
     cm = statistics.pop("confusion_matrix")
     cm_normalized = statistics.pop("confusion_matrix_normalized")
     title = f"Confusion Matrix for {model.__class__.__name__} on {split_name} split"
     plot_cm(cm, cm_normalized, label_classes, title)
     plt.savefig(os.path.join(output_dir,"confusion_matrix.png"))
+
 
 def plot_cm(cm, cm_normalized, label_classes, title):
     # display both normalized and unnormalized confusion matrix in the same plot
@@ -90,7 +92,7 @@ def plot_cm(cm, cm_normalized, label_classes, title):
     # Reserve extra margins so rotated labels and title remain inside the figure.
     fig.tight_layout(rect=(0.0, 0.0, 1.0, 1.0-title_top_margin ))
     fig.subplots_adjust(bottom=0.2)
-    
+
 
 def _test_cm():
     # 5x5 confusion matrix example ndarray of shape (5, 5) with values 0 for testing
@@ -102,7 +104,6 @@ def _test_cm():
     plot_cm(cm, cm_normalized, label_classes, "Test Confusion Matrix")
     # save the plot to a file
     plt.savefig("test_confusion_matrix.png")
-
 
 
 if __name__ == "__main__":

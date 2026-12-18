@@ -57,6 +57,8 @@ def load_model(checkpoint, device):
     config = _load_config_from_artifacts(None, str(checkpoint))
     if config is None:
         raise ValueError('State dictionaries require adjacent training_config.json')
+
+    # Rebuild the architecture before loading the checkpoint tensors.
     model = _resolve_model_class(_extract_class_name(config.model_class))(**config.model_args)
     raw = torch.load(checkpoint, map_location='cpu', weights_only=True)
     if not isinstance(raw, dict):
@@ -70,6 +72,7 @@ def load_images(directory, split=DEFAULT_SPLIT):
     directory = Path(directory)
     if not directory.is_dir():
         raise FileNotFoundError(f'Image directory does not exist: {directory}')
+
     count = 0
     for path in sorted(directory.rglob('*.safetensors')):
         with safe_open(str(path), framework='pt', device='cpu') as f:
@@ -78,6 +81,7 @@ def load_images(directory, split=DEFAULT_SPLIT):
             normalize = metadata.get('normalize', 'true') != 'false'
             if not any(p == split or p.startswith(f'{split}_shard_') for p in Path(source).parts):
                 continue
+
             if not {'images', 'labels', 'num_atoms'}.issubset(f.keys()):
                 raise ValueError(
                     f'{path}: expected images, labels, num_atoms; use saved image files'
@@ -88,16 +92,22 @@ def load_images(directory, split=DEFAULT_SPLIT):
             for key in ('labels', 'num_atoms'):
                 if f.get_slice(key).get_shape() != [shape[0]]:
                     raise ValueError(f'{path}: invalid {key} shape')
+
+            # Slice one frame at a time and retain the batch dimension for Captum.
             for i in range(shape[0]):
                 x = f.get_slice('images')[i : i + 1].clone().contiguous()
                 label = int(f.get_slice('labels')[i : i + 1].item())
                 n = int(f.get_slice('num_atoms')[i : i + 1].item())
+
                 if x.dtype != torch.float32 or not torch.isfinite(x).all():
                     raise ValueError(f'{path}: expected finite float32 images')
                 if normalize and 'channel_stats' not in metadata and metadata.get('global_radius', 'None') == 'None' and (x.min() < 0 or x.max() > 1):
                     raise ValueError(f'{path}: expected normalized images in [0, 1]')
+
+                # Only the first n pixels represent atoms. The rest must be zero padding.
                 if not 0 < n <= MAX_ATOMS or torch.count_nonzero(x.flatten(2)[:, :, n:]):
                     raise ValueError(f'{path}: invalid atom count or padding')
+
                 count += 1
                 yield dict(
                     images=x,
@@ -110,6 +120,7 @@ def load_images(directory, split=DEFAULT_SPLIT):
                     source_shard=source,
                     source_index=int(metadata.get('start', '0')) + i,
                 )
+
     if count == 0:
         raise ValueError(f'No {split} images found in {directory}')
 
@@ -119,7 +130,9 @@ def run_methods(model, x, target, steps, perturbations, ig_batch_size=DEFAULT_IG
     """Compute signed attributions for one fixed target; return raw CPU tensors."""
     model.eval()
     results = {}
+
     if 'integrated_gradients' in methods:
+        # Integrate from the zero input and keep the convergence delta for diagnostics.
         ig, delta = IntegratedGradients(model).attribute(
             x.detach(), target=target, baselines=torch.zeros_like(x),
             n_steps=steps, internal_batch_size=ig_batch_size, return_convergence_delta=True,
@@ -128,12 +141,14 @@ def run_methods(model, x, target, steps, perturbations, ig_batch_size=DEFAULT_IG
         results['ig_convergence_delta'] = delta.detach().cpu()
 
     if 'saliency' in methods:
+        # Keep signed gradients for the signed Spearman comparison.
         saliency = Saliency(model).attribute(
             x.detach().requires_grad_(True), target=target, abs=SALIENCY_ABS_VALUES
         )
         results['saliency'] = saliency.detach().cpu()
 
     if 'occlusion' in methods:
+        # The window spans one coordinate channel. Evaluation later replaces all XYZ together.
         with torch.no_grad():
             results['occlusion'] = Occlusion(model).attribute(
                 x.detach(), target=target, baselines=0,
@@ -167,10 +182,13 @@ def default_layers(model):
         return LAYERS
     if not isinstance(model, DCNN):
         raise ValueError('Expected an SCNN or DCNN')
+
+    # Include the initial convolution and the transition convolutions between dense blocks.
     names = ['features.0']
     for name, block in model.features.named_children():
         prefix = f'features.{name}'
         if name.startswith('denseblock'):
+            # Sample both the 1x1 channel projection and the 3x3 spatial convolution.
             middle = (len(block.layers) - 1) // 2
             for conv in ('conv1', 'conv2'):
                 names.append(f'{prefix}.layers.{middle}.{conv}')
@@ -190,10 +208,16 @@ def randomize_layer(model, layer, seed):
     """Reset one layer on a fresh model copy using a reproducible CPU seed."""
     validate_layers(model, (layer,))
     device = next(model.parameters()).device
+
+    # Start from the trained weights every time so resets never accumulate.
     randomized = copy.deepcopy(model).cpu()
+
+    # Derive a repeatable initialization for each layer and seed, independent of loop order.
     reset_seed = int.from_bytes(
         hashlib.sha256(f'{layer}:{seed}'.encode()).digest()[:8], 'little'
     ) % (2**63)
+
+    # Restore the caller's CPU random state after initialization.
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(reset_seed)
         module = randomized.get_submodule(layer)
@@ -223,6 +247,7 @@ def save_pngs(sample, results, directory, *, save_input=True):
             atoms.copy_((centered / radius + 1) * 0.5)
         pixels = image.clamp(0, 1).mul(255).round().to(torch.uint8).numpy()
         Image.fromarray(pixels).save(directory / 'input.png')
+
     scales = {}
     for method in METHODS:
         # Channel magnitude per atom. Exclude padding from display and scaling.
@@ -283,9 +308,13 @@ class MetricSummary:
             key = (layer, method, metric)
             state = self.groups.setdefault(key, dict(total=0, count=0, mean=0.0, m2=0.0))
             state['total'] += 1
+
+            # Count undefined scores in the total but exclude them from the running moments.
             if not math.isfinite(value):
                 continue
             state['count'] += 1
+
+            # Update the mean and sum of squared deviations without storing earlier scores.
             delta = value - state['mean']
             state['mean'] += delta / state['count']
             state['m2'] += delta * (value - state['mean'])
@@ -345,9 +374,12 @@ def explain(
     model.eval()
     with torch.no_grad():
         logits = model(x).cpu()
+
+    # Use the trained prediction only when the caller did not specify a target.
     target = int(logits.argmax(1).item()) if target is None else int(target)
     if not 0 <= target < logits.shape[1]:
         raise ValueError('Target is outside the model class range')
+
     maps = run_methods(model, x, target, steps, perturbations, ig_batch_size, methods)
     return Explanation(logits, target, maps)
 
@@ -366,6 +398,8 @@ def independent_resets(reference, x, original, layers, seeds, **options):
     """Yield the self-control and independent resets, keeping one changed map set at a time."""
     for seed in seeds:
         yield 'original', seed, original
+
+    # Keep the original target even if a reset changes the predicted class.
     for layer in layers:
         for seed in seeds:
             print(f'Randomizing {layer}, seed={seed}', flush=True)

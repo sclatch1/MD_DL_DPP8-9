@@ -8,6 +8,7 @@ from matplotlib.figure import Figure
 def plot_sanity(path):
     rows = load_rows(path)
 
+    # Preserve the layer order from the run when aligning methods on the same axis.
     layers = list(dict.fromkeys(r['layer'] for r in rows))
     methods = dict.fromkeys(r['method'] for r in rows)
     scores = {(r['metric'], r['method'], r['layer']): r for r in rows}
@@ -20,9 +21,11 @@ def plot_sanity(path):
             names = layers[start:start + 20]
             fig = Figure(figsize=(max(8, len(names) * 0.7), 6), layout='constrained')
             ax = fig.subplots()
+
             for i, method in enumerate(methods):
                 values = [scores[metric, method, name] for name in names]
                 means = [float(r['mean']) for r in values]
+                # Error bars show the standard deviation recorded in the selected summary.
                 errors = [float(r['std']) for r in values]
                 x = [j + (i - 1) * 0.06 for j in range(len(names))]
                 ax.errorbar(x, means, yerr=errors, marker='o', capsize=4,

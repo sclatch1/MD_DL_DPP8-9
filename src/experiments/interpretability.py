@@ -110,6 +110,7 @@ def _load_weights(model: torch.nn.Module, state_dict: dict) -> None:
     except RuntimeError:
         pass
 
+    # Retry with the wrapper prefix removed for checkpoints saved by torch.compile.
     compiled_prefix = "_orig_mod."
     stripped = {
         (k[len(compiled_prefix):] if k.startswith(compiled_prefix) else k): v
@@ -247,6 +248,7 @@ def apply_method(method, interpreter: CaptumInterpreter, inputs, target, *args):
         raise ValueError(f"Unsupported method requested: {method}")
     return result
 
+
 def argparse_methods() -> dict[str, callable]:
     parser = argparse.ArgumentParser(description="Run Captum interpretability on a trained model checkpoint.")
     parser.add_argument("--checkpoint", required=True, help="Path to model .pth checkpoint")
@@ -308,6 +310,7 @@ def argparse_methods() -> dict[str, callable]:
     args = parser.parse_args()
     return args
 
+
 def main():
     """Run Captum methods on a checkpoint and export attribution visualizations."""
     # 1) CLI options controlling methods, sample limits, and output behavior.
@@ -315,18 +318,22 @@ def main():
 
     # Load optional env vars (for datasets, tokens, cache locations, etc.).
     load_dotenv()
+
     # 2) Restore training configuration and checkpoint.
     if not os.path.exists(args.checkpoint):
         raise FileNotFoundError(f"Checkpoint not found: {args.checkpoint}")
+
     if not args.output_dir:
         checkpoint_dir = os.path.dirname(args.checkpoint)
         run_name = datetime.now().strftime("%Y%m%d-%H%M%S")
         args.output_dir = os.path.join(checkpoint_dir, "interpretability", run_name)
+
     config = _load_config_from_artifacts(args.config, args.checkpoint)
     if config is None:
         raise ValueError(
             "No training config found. Provide --config or place training_config.pt/json next to checkpoint."
         )
+
     # reset num_cpus in config based on current environment to avoid issues with dataloader workers in Captum runs
     config.reset_cpus()
     model_class = _resolve_model_class(config)
@@ -346,6 +353,7 @@ def main():
     state_dict = _load_state_dict(args.checkpoint, device)
     _load_weights(model, state_dict)
     model.eval()
+
     # Wrap model in Captum interpreter for attribution methods.
     interpreter = CaptumInterpreter(model)
     class_names = LabelEncoder().get_classes()
@@ -363,12 +371,14 @@ def main():
     # Prepare dicts for global, per-class, and per-class-per-dpp aggregations.
     global_sum: dict[str, torch.Tensor] = {}
     global_count: dict[str, int] = {method: 0 for method in args.methods}
+
     class_sum: dict[str, list[torch.Tensor | None]] = {
         method: [None for _ in range(nr_classes)] for method in args.methods
     }
     class_count: dict[str, list[int]] = {
         method: [0 for _ in range(nr_classes)] for method in args.methods
     }
+
     dpp_class_sum: dict[str, dict[str, list[torch.Tensor | None]]] = {
         method: {
             "dpp8": [None for _ in range(nr_classes)],
@@ -401,7 +411,7 @@ def main():
         dpp_labels = batch.get("dpp_class")  # Keep raw DPP labels for per-class aggregation and display, if available.
         dpp_raw = batch.get("dpp_class")
 
-
+        # Trim coordinates and labels together when the final batch exceeds the sample budget.
         if args.max_total_samples is not None:
             remaining = args.max_total_samples - processed_samples
             if remaining <= 0:
@@ -435,6 +445,7 @@ def main():
         # Run each selected attribution method on the same batch.
         for method in args.methods:
             result = apply_method(method, interpreter, inputs, target, args)
+
             # result.attributions is the per-input-feature importance tensor.
             # Typical shape is [batch, channels, height, width] for image-like inputs.
             heatmaps = CaptumInterpreter.summarize_attributions(
@@ -442,6 +453,7 @@ def main():
                 reduce_dim=1,
                 normalize=False,
             )
+
             # Keep non-normalized maps for averaging so relative strengths are preserved.
             heatmaps_cpu = heatmaps.detach().cpu()
             labels_cpu = labels.detach().cpu()
@@ -476,6 +488,7 @@ def main():
                     subset_nr = int(combined_mask.sum().item())
                     if subset_nr == 0:
                         continue
+
                     subset_sum = heatmaps_cpu[combined_mask].sum(dim=0)
                     if dpp_class_sum[method][dpp_key][class_idx] is None:
                         dpp_class_sum[method][dpp_key][class_idx] = subset_sum
@@ -483,6 +496,7 @@ def main():
                         dpp_class_sum[method][dpp_key][class_idx] += subset_sum
                     dpp_class_count[method][dpp_key][class_idx] += subset_nr
 
+            # Save individual figures only after accumulating the unscaled heatmaps.
             method_dir = os.path.join(base_output_dir, method)
             if not args.no_individual_plots:
                 # Normalize for display only (better contrast in saved figures).
@@ -534,6 +548,7 @@ def main():
         for class_idx, class_name in enumerate(class_names):
             if class_count[method][class_idx] == 0:
                 continue
+
             cls_sum = class_sum[method][class_idx]
             if cls_sum is None:
                 continue

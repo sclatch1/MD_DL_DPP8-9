@@ -21,10 +21,12 @@ class _DenseLayer(nn.Module):
         self.dropout = nn.Dropout2d(dropout_rate)
 
     def forward(self, x):
-        # Bottleneck layer
+        # Mix channels at each pixel before looking at neighboring positions in the grid.
         out = self.conv1(self.relu1(self.norm1(x)))
         out = self.conv2(self.relu2(self.norm2(out)))
         out = self.dropout(out)
+
+        # Concatenate the new features with the input so later layers can reuse both.
         out = torch.cat([x, out], 1)
         return out
 
@@ -35,6 +37,8 @@ class _DenseBlock(nn.Module):
     def __init__(self, num_layers, num_input_features, growth_rate, bn_size=4, dropout_rate=0.2):
         super(_DenseBlock, self).__init__()
         self.layers = nn.ModuleList()
+
+        # Each previous layer contributes growth_rate additional channels.
         for i in range(num_layers):
             layer = _DenseLayer(
                 num_input_features + i * growth_rate,
@@ -105,6 +109,7 @@ class DCNN(AbstractNNModel):
             num_features = num_features + num_layers * growth_rate
 
             if i != len(block_config) - 1:
+                # Compress channels and downsample between consecutive dense blocks.
                 trans = _Transition(num_input_features=num_features,
                                     reduction_ratio=reduction_ratio,
                                     dropout_rate=transition_dropout_rate)
@@ -132,8 +137,11 @@ class DCNN(AbstractNNModel):
         """Return class logits for a batch of RGB coordinate images."""
         features = self.features(x)
         out = F.relu(features, inplace=True)
+
+        # Pool each feature map to a single value before classification.
         out = F.adaptive_avg_pool2d(out, (1, 1))
         out = torch.flatten(out, 1)
+
         out = self.dropout(out)
         out = self.classifier(out)
         return out

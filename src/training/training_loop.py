@@ -11,7 +11,9 @@ from src.training.utils import (
     save_model,
 )
 from src.infrastructure.logger import get_logger
+
 logging = get_logger() 
+
 
 def training_loop(
     model,
@@ -32,25 +34,22 @@ def training_loop(
     scramble=True,
     scramble_eval=False,
 ):
-    # Set up device and AMP settings
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    # Set up paths for metrics and plots
+
     metric_path =os.path.join(model_folder, f'metrics_training_loop.pt')
     plot_path = os.path.join(model_folder, f'plots_training_loop.png')
-    # Log initial configuration
+
     logging.info(f"Using device: {device}")
     logging.info(f"Using metrics path: {metric_path}")
     logging.info(f"Using patience: {patience}")
-    # Log the lengths of the train and validation loaders, if available
     trainloader_len = len(trainloader) 
     validationloader_len = len(validationloader)
     logging.info(f"Training batches per pass: {trainloader_len}")
     logging.info(f"Validation batches per pass: {validationloader_len}")
 
-    # Ensure that eval_every_n_epochs and log_every_n_batches are at least 1 to avoid division by zero or other issues.
+    # Both intervals are divisors in the batch and epoch checks below.
     eval_every_n_epochs = max(1, eval_every_n_epochs)
     log_every_n_batches = max(1, log_every_n_batches)
-    # Log the training configuration for clarity and reproducibility
     logging.info(f"Using eval_every_n_epochs: {eval_every_n_epochs}")
     logging.info(f"Using log_every_n_batches: {log_every_n_batches}")
 
@@ -63,7 +62,7 @@ def training_loop(
     if device == torch.device("cpu"):
         logging.warning("Training on CPU, this may be slow. Consider using a GPU for faster training.")
 
-
+    # Track the lowest loss for saving and the minimum improvement for early stopping.
     lowest_loss = float("inf")
     epochs_best_model = None
     metrics = Metrics(patience=patience, minimum_delta=minimum_delta)
@@ -71,6 +70,8 @@ def training_loop(
     start_time = time.time()
     current_epoch = 0
     current_batch_index = 0
+
+    # Start an interval that can span several epochs between validation passes.
     interval_correct = 0
     interval_total = 0
     interval_loss = 0.0
@@ -81,17 +82,20 @@ def training_loop(
     interval_start = time.time()
     logging.info("Starting training loop...")
     current_best_model_path = None
+
+    # Each epoch restarts the loader and restores training mode after validation.
     while current_epoch < max_epochs:
         model.train()
         train_iter = iter(trainloader)
         time_limit_reached = False
+
         while True:
             if time_limit and (time.time() - start_time) > time_limit:
                 time_limit_reached = True
                 break
+
             data_wait_start = time.time()
             try:
-                # Fetch the next batch in this epoch.
                 batch = next(train_iter)
             except StopIteration:
                 break
@@ -106,10 +110,12 @@ def training_loop(
 
             interval_data_wait += time.time() - data_wait_start
 
+            # Time the input transformations separately from the optimizer step.
             prep_start = time.time()
             prepared_inputs, prepared_labels = batch_preparation_fn(batch, device, scramble=scramble)
             interval_prep_time += time.time() - prep_start
 
+            # Update the weights once and retain only the batch counts and loss.
             compute_start = time.time()
             batch_correct, batch_total, batch_loss = _train_single_batch_prepared_amp(
                 model,
@@ -118,6 +124,7 @@ def training_loop(
                 optimizer,
                 criterion,
             )
+
             prepared_inputs = None
             prepared_labels = None
 
@@ -129,9 +136,11 @@ def training_loop(
             interval_loss += batch_loss
             interval_batches += 1
 
+            # Report cumulative statistics since the last validation pass.
             if current_batch_index % log_every_n_batches == 0:
                 running_acc = interval_correct / max(interval_total, 1)
                 running_loss = interval_loss / max(interval_batches, 1)
+
                 avg_data_wait_ms = (interval_data_wait / max(interval_batches, 1)) * 1000
                 avg_prep_ms = (interval_prep_time / max(interval_batches, 1)) * 1000
                 avg_compute_ms = (interval_compute_time / max(interval_batches, 1)) * 1000
@@ -140,6 +149,7 @@ def training_loop(
                 data_wait_fraction = interval_data_wait / total_interval_time
                 prep_fraction = interval_prep_time / total_interval_time
                 compute_fraction = interval_compute_time / total_interval_time
+
                 logging.info(
                     f"Batch {current_batch_index} | "
                     f"Train Acc: {running_acc * 100:.4f}% | "
@@ -154,18 +164,22 @@ def training_loop(
                     f"{compute_fraction * 100:.1f}%"
                 )
             batch = None  # Free batch memory
+
         # Evaluate after a complete pass, or save progress when time runs out.
         should_eval = interval_batches > 0 and (
             (current_epoch + 1) % eval_every_n_epochs == 0
             or current_epoch == max_epochs - 1
             or time_limit_reached
         )
+
         if should_eval:
             model.eval()
-            
 
+            # Average accuracy over frames and loss over batches in this interval.
             train_acc = interval_correct / max(interval_total, 1)
             train_loss = interval_loss / max(interval_batches, 1)
+
+            # Evaluate with the split-specific scrambling policy and the same training statistics.
             try:
                 val_acc, val_loss = calculate_accuracy_and_loss(
                     model,
@@ -183,6 +197,8 @@ def training_loop(
                         "Reduce TrainingConfig.num_cpus and/or set validation workers to 0 for streamed data."
                     ) from exc
                 raise
+
+            # Advance the scheduler once per evaluation.
             if scheduler:
                 scheduler.step()
 
@@ -198,16 +214,17 @@ def training_loop(
             logging.info(f'\tValidation\tAccuracy: {metrics.validation_accuracy[-1]:.4f}%\tLoss: {metrics.validation_loss[-1]:.4f}')
             logging.info('-' * 100)
 
+            # Any new minimum saves a checkpoint. Resetting patience requires a larger drop.
             improved = metrics.model_improved()
             if val_loss < lowest_loss:
                 lowest_loss = val_loss
-                # remove old best model file if it exists
                 if current_best_model_path and os.path.exists(current_best_model_path):
                     os.remove(current_best_model_path)
                     logging.info(f"\tRemoved old best model at {current_best_model_path}")
                 current_best_model_path = save_model(model, model_folder, f'current_best_model_epoch_{current_epoch}')
                 logging.info(f"\tSaved best model at epoch {current_epoch} to {current_best_model_path}")
                 epochs_best_model = current_epoch
+
             if not improved:
                 metrics.patience_counter += 1
 
@@ -227,6 +244,7 @@ def training_loop(
                 logging.info(f'\tLearning Rate: {optimizer.param_groups[0]["lr"]:.2e}')
             logging.info('=' * 100)
 
+            # Reset interval totals only after logging the completed validation pass.
             interval_correct = 0
             interval_total = 0
             interval_loss = 0.0
@@ -239,7 +257,6 @@ def training_loop(
             if metrics.patience_counter >= patience:
                 logging.info("Early stopping due to overfitting.")
                 break
-        
         current_epoch += 1
 
         if time_limit and (time.time() - start_time) > time_limit:
@@ -248,10 +265,9 @@ def training_loop(
 
     if current_best_model_path is None:
         raise RuntimeError("Training finished without a usable validation checkpoint")
+
+    # Return the selected weights even when training stopped on a later epoch.
     best_model_state_dict = torch.load(current_best_model_path, map_location="cpu", weights_only=True)
 
     logging.info('Finished Training')
     return best_model_state_dict, epochs_best_model,metrics
-
-
-
