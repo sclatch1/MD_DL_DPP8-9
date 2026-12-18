@@ -1,1 +1,1 @@
-"""Statistics for preprocessed internal XYZ frames."""
+"""Statistics for preprocessed training XYZ frames."""

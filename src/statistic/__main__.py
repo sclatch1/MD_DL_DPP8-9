@@ -1,4 +1,4 @@
-"""Summarize stored XYZ coordinates across available train, val and test shards."""
+"""Fit XYZ normalization statistics using only training shards."""
 
 import argparse
 import json

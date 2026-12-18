@@ -1,20 +1,16 @@
-"""Read internal XYZ shards in batches, preserving the stored coordinates."""
+"""Read training XYZ shards in batches, preserving the stored coordinates."""
 
 from safetensors import safe_open
 
 
-INTERNAL_SPLITS = ("train", "val", "test")
-
-
-def internal_shards(root):
-    """Support flat copies and split subdirectories without entering external/."""
-    for split in INTERNAL_SPLITS:
-        pattern = f"{split}_shard_*.safetensors"
-        flat = sorted(root.glob(pattern))
-        nested = sorted((root / split).glob(pattern))
-        if flat and nested:
-            raise ValueError(f"Found both flat and nested {split} shards in {root}")
-        yield from flat or nested
+def training_shards(root):
+    """Find training shards in either the flat or split-directory layout."""
+    pattern = "train_shard_*.safetensors"
+    flat = sorted(root.glob(pattern))
+    nested = sorted((root / "train").glob(pattern))
+    if flat and nested:
+        raise ValueError(f"Found both flat and nested training shards in {root}")
+    return flat or nested
 
 
 def read_batches(path, batch_size):

@@ -2,7 +2,7 @@
 
 import torch
 
-from .shards import internal_shards, read_batches
+from .shards import read_batches, training_shards
 
 
 def compute_statistics(root, batch_size=32):
@@ -10,14 +10,10 @@ def compute_statistics(root, batch_size=32):
     atoms = 0
     total = torch.zeros(3, dtype=torch.float64)
     squares = torch.zeros_like(total)
-    frames = {}
-    for path in internal_shards(root):
-        split = path.name.split("_", 1)[0]
-        if split == "test":
-            continue
-        # print(f"Reading {path}", flush=True)
+    frames = 0
+    for path in training_shards(root):
         for coords, lengths in read_batches(path, batch_size):
-            frames[split] = frames.get(split, 0) + len(coords)
+            frames += len(coords)
 
             # Only num_atoms marks padding. Real zero coordinates still count.
             valid = torch.arange(coords.size(1)) < lengths[:, None]
@@ -27,7 +23,7 @@ def compute_statistics(root, batch_size=32):
             squares += xyz.square().sum(0)
 
     if not atoms:
-        raise ValueError(f"No valid internal XYZ atoms found in {root}")
+        raise ValueError(f"No valid training XYZ atoms found in {root}")
 
     # 1. Center and scale each axis independently using population variances.
     mean = total / atoms
@@ -41,7 +37,7 @@ def compute_statistics(root, batch_size=32):
     shared_std = variance.mean().sqrt()
 
     return {
-        "frames_by_split": frames,
+        "frames_by_split": {"train": frames},
         "atoms": atoms,
         "axes": ["x", "y", "z"],
         "per_axis": {"mean": mean.tolist(), "std": variance.sqrt().tolist()},
