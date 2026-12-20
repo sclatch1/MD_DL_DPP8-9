@@ -147,7 +147,6 @@ def train_model(config: TrainingConfig, model_name: str, *, validation_only=Fals
                     else:
                         config.channel_stats = compute_training_channel_stats(
                             dataloaders["train"], device, scramble=config.scramble,
-                            rotate=config.rotate, translate=config.translate,
                         )
                     logger.info(f"Training XYZ statistics = {config.channel_stats}")
 

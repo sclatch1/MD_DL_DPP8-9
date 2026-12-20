@@ -140,8 +140,8 @@ def _center_coordinates(coords, num_atoms):
 
 
 def scramble_coordinates(coords, num_atoms, *, seed=None, transforms=None,
-                         translation_radius=REFERENCE_TRANSLATION_RADIUS, rotate=True, translate=True):
-    """Center each frame, then apply the selected rotation and translation."""
+                         translation_radius=REFERENCE_TRANSLATION_RADIUS):
+    """Center each frame, then rotate and translate it."""
     # A seed makes on-the-fly sampling reproducible when no targets are supplied.
     generator = _make_seeded_generator(seed, coords.device)
 
@@ -153,18 +153,14 @@ def scramble_coordinates(coords, num_atoms, *, seed=None, transforms=None,
     # (dim=1) into two [B, 3] tensors, where B is the batch size.
     #   directions = transforms[:, :3]  -> target direction for rotation
     #   points     = transforms[:, 3:]  -> target centroid in the unit ball
-    # If transforms is None, each enabled helper samples its own target.
+    # If transforms is None, each helper samples its own target.
     directions, points = (None, None) if transforms is None else transforms.chunk(2, dim=1)
 
     # Step 2: Rotate the whole frame around the origin so the vector from
     # atom 1 to atom 2 points in the target direction.
-    if rotate:
-        centered = rotate_coordinates(centered, num_atoms, generator=generator, directions=directions)
+    rotated = rotate_coordinates(centered, num_atoms, generator=generator, directions=directions)
 
     # Step 3: Place the centroid at t = translation_radius * points.
     # The full rigid transformation is p_i' = R(p_i - c) + t.
-    # Disabling rotation gives R = I. Disabling translation leaves t = 0.
-    if translate:
-        return translate_coordinates(centered, num_atoms, radius=translation_radius,
-                                     generator=generator, points=points)
-    return centered
+    return translate_coordinates(rotated, num_atoms, radius=translation_radius,
+                                 generator=generator, points=points)

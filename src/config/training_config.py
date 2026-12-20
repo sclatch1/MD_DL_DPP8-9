@@ -82,11 +82,9 @@ class TrainingConfig:
     normalize: bool = True
     channel_stats: dict | None = None
 
-    # Choose when to scramble separately from which transformations to apply.
+    # Scrambling always combines rotation and translation.
     scramble: bool = True
     scramble_eval: bool = True
-    rotate: bool = True
-    translate: bool = True
     seed: int | None = None
 
     def configure_batch_preparation(self, prepare_batch):
@@ -94,8 +92,7 @@ class TrainingConfig:
             raise ValueError("Missing training XYZ statistics. Use a checkpoint trained with DNN normalization.")
 
         # Bind the shared preprocessing settings. Each caller still selects its scrambling policy.
-        return partial(prepare_batch, rotate=self.rotate, translate=self.translate,
-                       channel_stats=self.channel_stats if self.normalize else None)
+        return partial(prepare_batch, channel_stats=self.channel_stats if self.normalize else None)
 
     def save(self, path):
         torch.save(asdict(self), os.path.join(path, "training_config.pt"))

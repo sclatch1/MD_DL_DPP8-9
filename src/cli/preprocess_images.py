@@ -28,8 +28,6 @@ def main():
 
     # Use the training statistics and transformation settings saved with the checkpoint.
     config = json.loads(args.config.read_text())
-    rotate = config.get("rotate", True)
-    translate = config.get("translate", True)
     normalize = config.get("normalize", True)
     stats = config.get("channel_stats") if normalize else None
     if normalize and stats is None:
@@ -74,7 +72,6 @@ def main():
                     # Pack XYZ into pixels using the same preprocessing function as training.
                     images, labels = prepare_image_batch(
                         batch, device="cpu", scramble=scramble, channel_stats=stats,
-                        rotate=rotate, translate=translate,
                     )
 
                     # Publish the batch only after writing its tensors and preprocessing metadata.
@@ -86,8 +83,6 @@ def main():
                         str(temporary),
                         metadata={"source_shard": str(path.relative_to(source)),
                                   "start": str(start), "end_exclusive": str(end),
-                                  "rotate": str(rotate).lower(),
-                                  "translate": str(translate).lower(),
                                   "scramble": str(scramble).lower(),
                                   "channel_stats": json.dumps(stats),
                                   "normalize": str(normalize).lower()},

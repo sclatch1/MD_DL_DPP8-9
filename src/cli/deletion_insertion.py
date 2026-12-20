@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import math
 import os
 from datetime import datetime
 from itertools import islice
@@ -18,11 +19,27 @@ from src.interpretability.deletion_insertion import STEPS, evaluate
 from src.interpretability.results import save_rows
 from src.interpretability.sanity_config import DEFAULT_IG_STEPS, METHODS
 from src.training.batch_preprocessing import (
-    compute_training_channel_stats, generate_shard_scramble_targets, prepare_image_batch,
+    REFERENCE_TRANSLATION_RADIUS, compute_training_channel_stats, generate_shard_scramble_targets,
+    pack_xyz_as_image, prepare_sequence_batch,
 )
 
 
-def coordinate_batches(directory, split, start=None, end=None):
+def shard_targets(filename, count, config):
+    """Use reproducible poses for older runs that resampled translations during training."""
+    targets = generate_shard_scramble_targets(filename, count)
+    if 'global_radius' in config and config.get('channel_stats') is None:
+        # The original radius scaler used a ±70 Å cube. The subsequent version
+        # with configurable evaluation scrambling sampled a 45 Å ball instead.
+        if 'scramble_eval' in config:
+            targets[:, 3:] *= 45 / REFERENCE_TRANSLATION_RADIUS
+        else:
+            digest = hashlib.sha256(filename.encode()).digest()
+            generator = torch.Generator().manual_seed(int.from_bytes(digest[8:16], 'little'))
+            targets[:, 3:] = (2 * torch.rand(count, 3, generator=generator) - 1) * (70 / REFERENCE_TRANSLATION_RADIUS)
+    return targets
+
+
+def coordinate_batches(directory, split, config, start=None, end=None):
     """Stream raw shards in file order, selecting physical shard IDs in [start, end)."""
     files = sorted(directory.rglob(f'{split}_shard_*_of_*.safetensors'))
     if not files:
@@ -37,7 +54,7 @@ def coordinate_batches(directory, split, start=None, end=None):
             count = f.get_slice('data').get_shape()[0]
             # Generate targets for the whole shard so each pose matches training,
             # regardless of the frame limit or how jobs are split.
-            transforms = generate_shard_scramble_targets(path.name, count)
+            transforms = shard_targets(path.name, count, config)
             for offset in range(0, count, 32):
                 rows = slice(offset, offset + 32)
                 batch = {key: f.get_slice(key)[rows] for key in ('data', 'labels', 'num_atoms')}
@@ -47,8 +64,14 @@ def coordinate_batches(directory, split, start=None, end=None):
 
 def preprocessing(config, split):
     """Match the checkpoint's training or evaluation scrambling policy."""
-    return dict(scramble=config['scramble' if split == 'train' else 'scramble_eval'],
-                rotate=config.get('rotate', True), translate=config.get('translate', True))
+    # Before scramble_eval was introduced, validation and test were always centered only.
+    scramble = config['scramble'] if split == 'train' else config.get('scramble_eval', False)
+    return dict(scramble=scramble)
+
+
+def radius_scale(coords, radius):
+    # Historical isotropic scaling reserved 70 Å on each axis for translation.
+    return (coords / (radius + 70.) + 1.) * 0.5
 
 
 def raw_samples(args, config):
@@ -56,9 +79,13 @@ def raw_samples(args, config):
     normalize = config.get('normalize', True)
     stats = config.get('channel_stats') if normalize else None
     options = preprocessing(config, args.split)
-    batches = coordinate_batches(args.input_dir, args.split, args.shard_start, args.shard_end)
+    batches = coordinate_batches(args.input_dir, args.split, config, args.shard_start, args.shard_end)
     for path, offset, batch in batches:
-        images, labels = prepare_image_batch(batch, device='cpu', channel_stats=stats, **options)
+        coords, labels = prepare_sequence_batch(batch, device='cpu', channel_stats=stats, **options)
+        if normalize and stats is None:
+            coords = radius_scale(coords, config['global_radius'])
+        # Packing zeros the padded tail after the affine offset.
+        images = pack_xyz_as_image(coords, batch['num_atoms'])
         for i, image in enumerate(images):
             n = int(batch['num_atoms'][i])
             if not 0 < n <= image[0].numel() or not torch.isfinite(image).all():
@@ -72,7 +99,7 @@ def raw_samples(args, config):
 
 def training_mean(directory, config):
     """Fit the unstandardized baseline on all training atoms, excluding padding."""
-    batches = (batch for _, _, batch in coordinate_batches(directory, 'train'))
+    batches = (batch for _, _, batch in coordinate_batches(directory, 'train', config))
     return compute_training_channel_stats(batches, 'cpu', **preprocessing(config, 'train'))['mean']
 
 
@@ -181,16 +208,34 @@ def main(argv=None):
     # training shards even when evaluating previously saved maps.
     config = json.loads(args.checkpoint.with_name('training_config.json').read_text())
     normalize = config.get('normalize', True)
-    if not args.maps_dir and normalize and config.get('channel_stats') is None:
-        parser.error('Missing training XYZ statistics in training_config.json')
+    if config.get('legacy_rgb_normalization'):
+        parser.error('This checkpoint uses legacy per-frame min-max RGB normalization, which is unsupported.')
+    scaling = 'none'
+    if normalize:
+        radius = config.get('global_radius')
+        if config.get('channel_stats') is not None:
+            scaling = 'channel_stats'
+        elif radius is not None and math.isfinite(radius) and radius > 0:
+            scaling = 'global_radius'
+        else:
+            parser.error(f"{args.checkpoint.parent}/training_config.json has neither training channel_stats "
+                         "nor a positive global_radius. Restore the original fitted config for this checkpoint.")
 
-    if not args.input_dir and (not args.maps_dir or not normalize):
+    if not args.input_dir and (not args.maps_dir or scaling != 'channel_stats'):
         directory = os.getenv('SAFETENSOR_DIR') or dotenv_values(ROOT / '.env').get('SAFETENSOR_DIR')
         args.input_dir = Path(directory) if directory else ROOT / 'dataset/safetensors'
 
     if not args.maps_dir:
         samples = raw_samples(args, config)
-    mean = [0., 0., 0.] if normalize else training_mean(args.input_dir, config)
+    if scaling == 'channel_stats':
+        mean = [0., 0., 0.]
+    elif scaling == 'global_radius':
+        # The training centroid is zero before scaling unless translation was enabled.
+        print(f"Using global_radius={radius}, scramble_eval={config.get('scramble_eval', False)}")
+        center = training_mean(args.input_dir, config) if config['scramble'] else [0.] * 3
+        mean = [radius_scale(value, radius) for value in center]
+    else:
+        mean = training_mean(args.input_dir, config)
     model = ir.load_model(args.checkpoint, args.device)
 
     # Step 3: Record the protocol before writing the first result.
@@ -198,7 +243,7 @@ def main(argv=None):
     output.mkdir(parents=True, exist_ok=False)
 
     settings = dict(vars(args), model=type(model).__name__, methods=methods, baseline_mean=mean, curve_steps=STEPS,
-                    target='ground_truth', replacement='valid_pixels')
+                    scaling=scaling, target='ground_truth', replacement='valid_pixels')
     (output / 'settings.json').write_text(json.dumps(settings, indent=2, default=str))
 
     # Step 4: Stream frames in file order. A limit selects the first frames without shuffling.

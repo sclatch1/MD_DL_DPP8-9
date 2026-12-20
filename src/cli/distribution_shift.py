@@ -162,7 +162,6 @@ def main():
     report.update(checkpoint=str(args.checkpoint.resolve()), config=str(config_path.resolve()),
                   layer=layer, seed=args.seed, samples_per_split=args.samples_per_split,
                   scramble=config.scramble, scramble_eval=config.scramble_eval,
-                  rotate=config.rotate, translate=config.translate,
                   normalize=config.normalize, channel_stats=config.channel_stats)
     output.mkdir(parents=True, exist_ok=True)
     save_file(tensors, output / "features.safetensors")
