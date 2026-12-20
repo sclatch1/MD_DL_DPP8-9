@@ -5,8 +5,10 @@ receive ``[B, T, 3]`` coordinate sequences. Both paths preserve
 the valid-atom count so padded coordinates do not affect normalization.
 """
 
-import math
 import hashlib
+import json
+import math
+from pathlib import Path
 
 import torch
 from src.training.LabelEncoder import LabelEncoder
@@ -253,7 +255,19 @@ def scramble_coordinates(coords, num_atoms, *, seed=None, transforms=None,
     return centered
 
 
-def _prepare_batch_coordinates(batch, device, scramble, seed=None, *, rotate=True, translate=True):
+def load_model_channel_stats(model_name):
+    """Load the training-set XYZ mean and one scale shared by all three axes."""
+    filename = {"SCNN": "scrambled.json", "DCNN": "unscrambled.json"}[model_name]
+    path = Path(__file__).resolve().parents[2] / "data_statistics" / filename
+    stats = json.loads(path.read_text())["shared_std"]
+    # The unscrambled statistics were measured on raw, uncentered coordinates.
+    if model_name == "DCNN":
+        stats["center_frames"] = False
+    return stats
+
+
+def _prepare_batch_coordinates(batch, device, scramble, seed=None, *, rotate=True, translate=True,
+                               center_frames=True):
     coords = _coords_to_tensor(batch["data"], device)
     counts = _resolve_atom_counts(batch.get("num_atoms"), coords, device)
 
@@ -264,8 +278,8 @@ def _prepare_batch_coordinates(batch, device, scramble, seed=None, *, rotate=Tru
             transforms = transforms.to(device, non_blocking=True)
         coords = scramble_coordinates(coords, counts, seed=seed, transforms=transforms,
                                       rotate=rotate, translate=translate)
-    else:
-        # Without scrambling, only step 1 applies before standardization.
+    elif center_frames:
+        # Preserve frame centering for existing checkpoints.
         coords = _center_coordinates(coords, counts)
     return coords, counts
 
@@ -294,9 +308,10 @@ def compute_training_channel_stats(loader, device, *, scramble=True, rotate=True
 
 def prepare_sequence_batch(batch, device, scramble=False, log_every_steps=0, seed=None,
                            *, channel_stats=None, rotate=True, translate=True):
-    """Apply Keras featurewise standardization when training statistics are supplied."""
+    """Standardize valid atoms with the saved shared or legacy per-axis scale."""
     coords, counts = _prepare_batch_coordinates(
-        batch, device, scramble, seed, rotate=rotate, translate=translate
+        batch, device, scramble, seed, rotate=rotate, translate=translate,
+        center_frames=(channel_stats or {}).get("center_frames", True),
     )
 
     # Step 4: Standardize each XYZ channel using training statistics, keeping padding zero.

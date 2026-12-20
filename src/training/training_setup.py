@@ -1,4 +1,4 @@
-from src.training.batch_preprocessing import compute_training_channel_stats
+from src.training.batch_preprocessing import compute_training_channel_stats, load_model_channel_stats
 import os
 import gc
 import random
@@ -140,12 +140,15 @@ def train_model(config: TrainingConfig, model_name: str, *, validation_only=Fals
 
                 device = get_device()
 
-                # Fit XYZ statistics on the training loader once and reuse them across splits.
+                # Reuse the model's training statistics across all splits and retries.
                 if config.normalize and config.channel_stats is None:
-                    config.channel_stats = compute_training_channel_stats(
-                        dataloaders["train"], device, scramble=config.scramble,
-                        rotate=config.rotate, translate=config.translate,
-                    )
+                    if model_name in ("SCNN", "DCNN"):
+                        config.channel_stats = load_model_channel_stats(model_name)
+                    else:
+                        config.channel_stats = compute_training_channel_stats(
+                            dataloaders["train"], device, scramble=config.scramble,
+                            rotate=config.rotate, translate=config.translate,
+                        )
                     logger.info(f"Training XYZ statistics = {config.channel_stats}")
 
                 # Save the fitted statistics alongside the checkpoint for later inference.

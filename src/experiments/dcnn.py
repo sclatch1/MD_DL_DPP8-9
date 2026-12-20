@@ -7,7 +7,7 @@ from src.models.DCNN import DCNN
 from src.training.training_setup import train_model
 
 
-def dcnn_config(*, normalize, scramble, scramble_eval=None, rotate=True, translate=True, seed=None):
+def dcnn_config(*, normalize, scramble=False, scramble_eval=None, rotate=True, translate=True, seed=None):
     # Share the architecture and preprocessing defaults with the tuning trials.
     return TrainingConfig(
         seed=seed,
@@ -43,8 +43,8 @@ if __name__ == "__main__":
     parser.add_argument("--seed", type=int, help="Seed training and shuffle frames within shuffled shards.")
     parser.add_argument("--normalize", action=argparse.BooleanOptionalAction, default=True,
                         help="Standardize XYZ using training channel statistics.")
-    parser.add_argument("--scramble", action=argparse.BooleanOptionalAction, default=True,
-                        help="Enable the selected transformations for training.")
+    parser.add_argument("--scramble", action=argparse.BooleanOptionalAction, default=False,
+                        help="Enable transformations while retaining the unscrambled DCNN statistics.")
     parser.add_argument("--rotate", action=argparse.BooleanOptionalAction, default=True,
                         help="Rotate frames when scrambling is enabled.")
     parser.add_argument("--translate", action=argparse.BooleanOptionalAction, default=True,
