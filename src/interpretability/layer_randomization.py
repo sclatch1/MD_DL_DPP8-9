@@ -112,6 +112,7 @@ def load_images(directory, split=DEFAULT_SPLIT):
                 yield dict(
                     images=x,
                     normalize=normalize,
+                    channel_stats=metadata.get('channel_stats'),
                     label=label,
                     num_atoms=n,
                     tensor_file=str(path.resolve()),
@@ -126,7 +127,7 @@ def load_images(directory, split=DEFAULT_SPLIT):
 
 
 def run_methods(model, x, target, steps, perturbations, ig_batch_size=DEFAULT_IG_BATCH_SIZE,
-                methods=METHODS):
+                methods=METHODS, occlusion_baseline=None):
     """Compute signed attributions for one fixed target; return raw CPU tensors."""
     model.eval()
     results = {}
@@ -148,17 +149,20 @@ def run_methods(model, x, target, steps, perturbations, ig_batch_size=DEFAULT_IG
         results['saliency'] = saliency.detach().cpu()
 
     if 'occlusion' in methods:
-        # The window spans one coordinate channel. Evaluation later replaces all XYZ together.
+        joint = occlusion_baseline is not None
         with torch.no_grad():
-            results['occlusion'] = Occlusion(model).attribute(
-                x.detach(), target=target, baselines=0,
-                sliding_window_shapes=OCCLUSION_WINDOW,
+            scores = Occlusion(model).attribute(
+                x.detach(), target=target, baselines=occlusion_baseline if joint else 0,
+                sliding_window_shapes=(3, 1, 1) if joint else OCCLUSION_WINDOW,
                 strides=(1, OCCLUSION_SHIFT_SIZE, OCCLUSION_SHIFT_SIZE),
                 perturbations_per_eval=perturbations,
-            ).cpu()
+            )
+            # Captum repeats a joint window's score across XYZ. Store it only once.
+            results['occlusion'] = (scores[:, :1] if joint else scores).cpu()
 
     for name in methods:
-        if results[name].shape != x.shape or not torch.isfinite(results[name]).all():
+        expected = x[:, :1] if name == 'occlusion' and occlusion_baseline is not None else x
+        if results[name].shape != expected.shape or not torch.isfinite(results[name]).all():
             raise ValueError(f'{name}: invalid attribution output')
     return results
 
@@ -369,6 +373,7 @@ def explain(
     perturbations=DEFAULT_PERTURBATIONS,
     ig_batch_size=DEFAULT_IG_BATCH_SIZE,
     methods=METHODS,
+    occlusion_baseline=None,
 ):
     """Use the predicted class for the reference, then pass that target to every reset."""
     model.eval()
@@ -380,7 +385,7 @@ def explain(
     if not 0 <= target < logits.shape[1]:
         raise ValueError('Target is outside the model class range')
 
-    maps = run_methods(model, x, target, steps, perturbations, ig_batch_size, methods)
+    maps = run_methods(model, x, target, steps, perturbations, ig_batch_size, methods, occlusion_baseline)
     return Explanation(logits, target, maps)
 
 

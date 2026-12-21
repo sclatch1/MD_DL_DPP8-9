@@ -16,6 +16,7 @@ from safetensors import safe_open
 from src.cli.run_interpretability import ROOT, SAMPLE_FIELDS
 from src.interpretability import layer_randomization as ir
 from src.interpretability.deletion_insertion import STEPS, evaluate
+from src.interpretability.occlusion import HistogramOcclusion, add_occlusion_options, frame_seed
 from src.interpretability.results import save_rows
 from src.interpretability.sanity_config import DEFAULT_IG_STEPS, METHODS
 from src.training.batch_preprocessing import (
@@ -123,22 +124,17 @@ def saved_samples(directory, methods):
         yield sample, maps
 
 
-def frame_seed(sample, seed):
-    """Keep the same permutation when a run is split across jobs."""
-    # The source index stays fixed even when a job processes only part of the split.
-    key = f"{seed}:{sample['source_shard']}:{sample['source_index']}"
-    return int.from_bytes(hashlib.blake2b(key.encode(), digest_size=8).digest(), 'big')
-
-
-def score_sample(model, sample, maps, methods, mean, args):
+def score_sample(model, sample, maps, methods, mean, args, occlusion=None):
     # Step 1: Fix the target to the ground truth, even when the model predicts another class.
     image = sample['images'].to(args.device)
     target = sample['label']
 
     # Step 2: Reuse matching maps and compute the missing ones. Random needs only an order.
     missing = [method for method in methods if method != 'random' and method not in maps]
+    baseline = occlusion.baseline(sample, image.device) if occlusion and 'occlusion' in missing else None
     explanation = ir.explain(
         model, image, target, methods=missing, steps=args.steps,
+        occlusion_baseline=baseline,
         ig_batch_size=args.ig_batch_size, perturbations=args.perturbations,
     )
     attributions = {**maps, **{name: explanation.maps[name] for name in missing}}
@@ -181,6 +177,7 @@ def main(argv=None):
     parser.add_argument('--output-dir', type=Path)
     parser.add_argument('--plot', action='store_true', help='Save a deletion/insertion PNG per method')
 
+    add_occlusion_options(parser)
     args = parser.parse_args(argv)
     methods = tuple(dict.fromkeys(args.methods))
 
@@ -192,6 +189,11 @@ def main(argv=None):
             parser.error('Saved maps already follow the shard selection of their original run')
 
         settings = json.loads((args.maps_dir.parent / 'sanity_checks/settings.json').read_text())
+        # Recomputed maps must follow the same occlusion protocol as reused maps.
+        if args.occlusion_histogram:
+            parser.error('--maps-dir inherits its occlusion histogram from the saved run')
+        args.occlusion_histogram = settings.get('occlusion_histogram')
+        args.occlusion_seed = settings.get('occlusion_seed')
         source = settings['provenance']
         checkpoint = Path(source['checkpoint'])
         if args.checkpoint and args.checkpoint.resolve() != checkpoint.resolve():
@@ -238,6 +240,12 @@ def main(argv=None):
         mean = training_mean(args.input_dir, config)
     model = ir.load_model(args.checkpoint, args.device)
 
+    occlusion = None
+    if args.occlusion_histogram and 'occlusion' in methods:
+        if scaling != 'channel_stats':
+            parser.error('Histogram occlusion requires standardized coordinates')
+        occlusion = HistogramOcclusion(args.occlusion_histogram, args.occlusion_seed, model)
+
     # Step 3: Record the protocol before writing the first result.
     output = args.output_dir or ROOT / 'output/deletion_insertion' / f'{datetime.now():%Y%m%d-%H%M%S-%f}'
     output.mkdir(parents=True, exist_ok=False)
@@ -254,7 +262,7 @@ def main(argv=None):
         if bool(sample['normalize']) != config.get('normalize', True):
             raise ValueError('Input normalization does not match the checkpoint')
 
-        rows = score_sample(model, sample, maps, methods, mean, args)
+        rows = score_sample(model, sample, maps, methods, mean, args, occlusion)
         save_rows(output / f'sample_{i:08d}.safetensors', rows)
 
         # The curves are on disk. Only the two AUC sums per method need to persist.

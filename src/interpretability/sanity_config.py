@@ -1,8 +1,8 @@
 """Shared defaults for the saved-image attribution and randomization runners.
 
 CLI options override the default values for an individual run. Edit the values
-here to change defaults consistently across entry points. IG and Occlusion use
-zero baselines; the current Occlusion wrapper fixes its channel window at one.
+here to change defaults consistently across entry points. IG uses a zero baseline.
+Occlusion defaults to coordinate-wise zero masking unless a histogram is provided.
 Metric-specific SSIM/HOG settings live at the top of adebayo_metrics.py.
 """
 

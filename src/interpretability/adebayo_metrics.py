@@ -26,7 +26,7 @@ HOG_BLOCK = 2
 METRIC_SETTINGS = dict(
     reference='https://arxiv.org/html/1810.03292v3',
     metrics=METRICS,
-    spearman_input='all valid coordinate entries; average ranks for ties',
+    spearman_input='valid coordinates or joint atom scores; average ranks for ties',
     spatial_input='signed channel sum, independently divided by max absolute valid value',
     ssim=dict(win_size=SSIM_WINDOW, data_range=2.0, gaussian_weights=False,
               use_sample_covariance=True, K1=0.01, K2=0.03),
@@ -123,14 +123,14 @@ def _spatial_metrics(a, b, mask):
 def similarity_metrics(original, randomized, num_atoms):
     """Signed/absolute Spearman, signed-map SSIM and Pearson of signed-map HOG.
 
-    Inputs are matching PyTorch attribution tensors [1, 3, H, W]; num_atoms
+    Inputs are matching tensors [1, C, H, W] for C=1 or 3; num_atoms
     identifies the valid prefix of flattened spatial positions. Return a dict
     with the four names in METRICS and Python float scores. Inputs are unchanged.
     Constant Spearman/HOG inputs yield NaN. SSIM remains defined for constant
     maps if a complete valid window exists (identical constant maps score 1).
     """
-    if original.shape != randomized.shape or original.ndim != 4 or original.shape[:2] != (1, 3):
-        raise ValueError('Expected matching attribution tensors shaped [1, 3, H, W]')
+    if original.shape != randomized.shape or original.ndim != 4 or original.shape[:2] not in ((1, 1), (1, 3)):
+        raise ValueError('Expected matching attribution tensors with one or three channels')
     height, width = original.shape[2:]
     if not 0 < num_atoms <= height * width:
         raise ValueError('Invalid num_atoms')

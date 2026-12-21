@@ -19,6 +19,7 @@ import torch
 
 from src.interpretability import layer_randomization as ir
 from src.interpretability.adebayo_metrics import METRIC_SETTINGS
+from src.interpretability.occlusion import HistogramOcclusion, add_occlusion_options
 from src.interpretability.results import save_maps, save_rows
 from src.interpretability.sanity_config import (
     DEFAULT_IG_BATCH_SIZE,
@@ -105,6 +106,7 @@ def run_independent_randomization(
     save_attributions=DEFAULT_SAVE_ATTRIBUTIONS,
     provenance=None,
     saliency_output_dir=None,
+    occlusion=None,
 ):
     """Compute each trained map once, then compare independent layer resets.
 
@@ -134,7 +136,9 @@ def run_independent_randomization(
         ig_batch_size=ig_batch_size,
         perturbations=perturbations,
         save_attributions=save_attributions,
-        baseline='zero',
+        baseline='zero' if occlusion is None else 'histogram for occlusion, zero for IG',
+        occlusion_histogram=str(occlusion.path) if occlusion else None,
+        occlusion_seed=occlusion.seed if occlusion else None,
         initialization=(
             'DCNN: Kaiming normal convolutions, default linear weights, zero bias'
             if isinstance(model, DCNN)
@@ -165,6 +169,9 @@ def run_independent_randomization(
         # Compute the trained explanation once per frame and reuse it across layers and seeds.
         x = sample['images'].to(device)
         print(f'Sample {sample_id}: trained reference', flush=True)
+        # Hold the sampled positions fixed across all layer resets and seeds.
+        if occlusion:
+            options['occlusion_baseline'] = occlusion.baseline(sample, device)
         original = ir.explain(reference, x, target, **options)
 
         name = f'sample_{sample_id:08d}'
@@ -228,6 +235,7 @@ def latest_checkpoint(models_dir):
 def common_parser(description, *, split, limit):
     parser = argparse.ArgumentParser(description=description)
     parser.set_defaults(methods=METHODS)
+    add_occlusion_options(parser)
     parser.add_argument('--model', choices=('scnn', 'dcnn'), required=True)
     parser.add_argument('--splits', nargs='+', choices=ir.SUPPORTED_SPLITS, default=[split])
     parser.add_argument(
@@ -283,6 +291,9 @@ def run_pipeline(args, load_samples):
     if type(model).__name__.lower() != args.model:
         raise ValueError('Checkpoint architecture does not match --model')
 
+    occlusion = None
+    if args.occlusion_histogram and 'occlusion' in args.methods:
+        occlusion = HistogramOcclusion(args.occlusion_histogram, args.occlusion_seed, model)
     layers = args.layers or ir.default_layers(model)
     output = (
         args.output_dir
@@ -302,6 +313,7 @@ def run_pipeline(args, load_samples):
             samples,
             output / split / 'sanity_checks',
             layers=layers,
+            occlusion=occlusion,
             methods=args.methods,
             seeds=args.seeds,
             steps=args.steps,
