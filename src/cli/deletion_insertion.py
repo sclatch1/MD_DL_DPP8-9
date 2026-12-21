@@ -17,7 +17,7 @@ from src.cli.run_interpretability import ROOT, SAMPLE_FIELDS
 from src.interpretability import layer_randomization as ir
 from src.interpretability.deletion_insertion import STEPS, evaluate
 from src.interpretability.rgb_baseline import BASELINE_METHODS, RGBBaseline, add_baseline_options, frame_seed
-from src.interpretability.results import save_rows
+from src.interpretability.results import load_map_image, save_rows
 from src.interpretability.sanity_config import DEFAULT_IG_STEPS, METHODS
 from src.training.batch_preprocessing import (
     REFERENCE_TRANSLATION_RADIUS, compute_training_channel_stats, generate_shard_scramble_targets,
@@ -112,7 +112,7 @@ def saved_samples(directory, methods):
             sample = {key: json.loads(value) for key, value in f.metadata().items()}
             for key in ('label', 'num_atoms', 'source_index', 'index_in_file', 'normalize'):
                 sample[key] = f.get_tensor(key).item()
-            sample['images'] = f.get_tensor('images')
+            sample['images'] = load_map_image(f)
 
             # A saved map may explain a misclassification. Recompute it for the true
             # class below if the original target differs from the frame label.

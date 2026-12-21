@@ -402,9 +402,7 @@ def compare_explanations(original, changed, num_atoms):
 
 
 def independent_resets(reference, x, original, layers, seeds, **options):
-    """Yield the self-control and independent resets, keeping one changed map set at a time."""
-    for seed in seeds:
-        yield 'original', seed, original
+    """Yield only independent resets, keeping one changed map set at a time."""
 
     # Keep the original target even if a reset changes the predicted class.
     for layer in layers:

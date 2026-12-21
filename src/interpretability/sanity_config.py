@@ -14,11 +14,11 @@ DEFAULT_PERTURBATIONS = 8        # Occluded inputs evaluated together.
 SALIENCY_ABS_VALUES = False      # Preserve signs for signed Spearman correlation.
 OCCLUSION_PATCH_SIZE = 1         # Spatial window width/height in encoded pixels.
 OCCLUSION_SHIFT_SIZE = 1         # Spatial step between occlusion windows.
-OCCLUSION_WINDOW = (1, OCCLUSION_PATCH_SIZE, OCCLUSION_PATCH_SIZE)
+OCCLUSION_WINDOW = (3, OCCLUSION_PATCH_SIZE, OCCLUSION_PATCH_SIZE)
 
 # Experiment settings.
 LAYERS = ('conv1', 'conv2', 'fc1', 'fc2', 'fc3')
-DEFAULT_SEEDS = (42, 43, 44)
+DEFAULT_SEEDS = (42,)
 DEFAULT_SPLIT = 'train'
 DEFAULT_TARGET = None            # None explains the trained model's prediction.
-DEFAULT_SAVE_ATTRIBUTIONS = False
+DEFAULT_SAVE_ATTRIBUTIONS = True

@@ -20,7 +20,7 @@ import torch
 from src.interpretability import layer_randomization as ir
 from src.interpretability.adebayo_metrics import METRIC_SETTINGS
 from src.interpretability.rgb_baseline import BASELINE_METHODS, RGBBaseline, add_baseline_options
-from src.interpretability.results import save_maps, save_rows
+from src.interpretability.results import save_maps, save_rows, save_trained_maps
 from src.interpretability.sanity_config import (
     DEFAULT_IG_BATCH_SIZE,
     DEFAULT_IG_STEPS,
@@ -36,7 +36,6 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 SAMPLE_FIELDS = (
-    'sample_id',
     'tensor_file',
     'index_in_file',
     'source_shard',
@@ -68,18 +67,23 @@ def _save_summaries(output_dir, summary, per_seed):
     return rows
 
 
-def _metric_row(sample, sample_id, layer, seed, method, original, changed, metrics):
-    """Keep provenance and predictions alongside each method's similarity scores."""
-    row = {key: sample.get(key) for key in SAMPLE_FIELDS}
-    row.update(
+def _sample_metadata(sample, sample_id, original):
+    """Store provenance and the trained prediction once per metrics file."""
+    return dict(
+        **{key: sample.get(key) for key in SAMPLE_FIELDS},
         sample_id=sample_id,
+        target=original.target,
+        trained_prediction=original.prediction,
+        trained_target_logit=original.target_logit,
+    )
+
+
+def _metric_row(layer, seed, method, changed, metrics):
+    row = dict(
         layer=layer,
         seed=seed,
         method=method,
-        target=original.target,
-        trained_prediction=original.prediction,
         randomized_prediction=changed.prediction,
-        trained_target_logit=original.target_logit,
         randomized_target_logit=changed.target_logit,
         ig_abs_delta=(
             float(changed.maps['ig_convergence_delta'].abs().mean())
@@ -148,7 +152,6 @@ def run_independent_randomization(
         metric_settings=METRIC_SETTINGS,
         std_ddof=1,
         provenance=provenance,
-        original_reference='Self-comparison repeated per seed; no randomization',
     )
     (output_dir / 'settings.json').write_text(json.dumps(settings, indent=2))
 
@@ -179,13 +182,13 @@ def run_independent_randomization(
         sample_dir.mkdir()
         trained = (saliency_output_dir / f'{name}.safetensors' if saliency_output_dir
                    else sample_dir / 'trained.safetensors')
-        save_maps(trained, original, **sample)
+        save_trained_maps(trained, original, sample)
         rows = []
 
         # Score each reset immediately so the next one can reuse the memory.
         comparisons = ir.independent_resets(reference, x, original, layers, seeds, **options)
         for layer, seed, changed in comparisons:
-            if layer != 'original' and save_attributions:
+            if save_attributions:
                 save_maps(sample_dir / f'{layer}_seed_{seed}.safetensors',
                           changed, layer=layer, seed=seed)
 
@@ -195,13 +198,11 @@ def run_independent_randomization(
                 summary.add(layer, method, metrics)
                 per_seed[seed].add(layer, method, metrics)
 
-                row = _metric_row(
-                    sample, sample_id, layer, seed, method, original, changed, metrics
-                )
-                rows.append(row)
+                rows.append(_metric_row(layer, seed, method, changed, metrics))
             del changed
 
-        save_rows(sample_dir / 'metrics.safetensors', rows)
+        shared = _sample_metadata(sample, sample_id, original)
+        save_rows(sample_dir / 'metrics.safetensors', rows, shared=shared)
         count += 1
 
     if not count:
@@ -213,7 +214,7 @@ def run_independent_randomization(
             dict(
                 samples=count,
                 randomized_models_per_sample=len(layers) * len(seeds),
-                metric_rows=count * (len(layers) + 1) * len(seeds) * len(methods),
+                metric_rows=count * len(layers) * len(seeds) * len(methods),
             )
         )
     )
