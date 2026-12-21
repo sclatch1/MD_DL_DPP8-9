@@ -16,19 +16,17 @@ def main(argv=None):
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument(
         "--split", choices=SPLITS,
-        help="Write to OUTPUT_DIR/SPLIT. Omit to process all available splits.",
+        help="Select one split or omit to process all available splits.",
     )
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument(
         "--scramble", action=argparse.BooleanOptionalAction, default=False,
-        help="Center, rotate and translate each frame. By default, copy unchanged.",
+        help="Write transformed frames under OUTPUT_DIR/SPLIT. By default, copy unchanged directly into OUTPUT_DIR.",
     )
     args = parser.parse_args(argv)
 
     source = args.input_dir.resolve()
     output = args.output_dir.resolve()
-    if args.batch_size < 1:
-        parser.error("--batch-size must be positive")
 
     # Group flat or nested source files by the split prefix used by the dataset writer.
     splits = (args.split,) if args.split else SPLITS
@@ -50,12 +48,9 @@ def main(argv=None):
         parser.error(f"No {args.split or 'XYZ'} shards found in {source}")
 
     for split in available:
-        # Claim only this split so parallel jobs can share the output root.
-        directory = output / split
-        try:
-            directory.mkdir(parents=True)
-        except FileExistsError:
-            parser.error(f"Split output already exists: {directory}")
+        # Original filenames already include the split, so copies can share one directory.
+        directory = output / split if args.scramble else output
+        directory.mkdir(parents=True, exist_ok=True)
 
         # Publish metadata after all shards have been written.
         for path in sorted(files[split].values(), key=lambda p: (p.suffix == ".pt", p.name)):
