@@ -1,10 +1,11 @@
 """Convert coordinate shards into batches of float32 image tensors.
 
 Run from the repository root:
-    python -m src.cli.preprocess_images --input-dir /path/to/shards --output-dir /path/to/images --config /path/to/training_config.json
+    python -m src.cli.preprocessing.preprocess_images --input-dir /path/to/shards --output-dir /path/to/images --config /path/to/training_config.json
 
 Each output safetensors file contains images [B, 3, 168, 168], labels,
-and num_atoms. Rigid augmentation runs before optional normalization.
+and num_atoms. Use --prepared-xyz instead of --config to normalize already
+positioned coordinates without rotating, translating or centering them.
 """
 
 import argparse
@@ -15,23 +16,34 @@ import torch
 from safetensors import safe_open
 from safetensors.torch import save_file
 
-from src.training.batch_preprocessing import prepare_image_batch, generate_shard_scramble_targets
+from src.training.batch_preprocessing import (
+    generate_shard_scramble_targets, load_model_channel_stats, prepare_image_batch,
+)
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input-dir", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--batch-size", type=int, default=32)
-    parser.add_argument("--config", type=Path, required=True, help="Model training_config.json")
-    args = parser.parse_args()
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--config", type=Path, help="Model training_config.json")
+    mode.add_argument("--prepared-xyz", choices=("scrambled", "unscrambled"),
+                      help="Preserve stored XYZ positions and use the matching training statistics")
+    args = parser.parse_args(argv)
 
-    # Use the training statistics and transformation settings saved with the checkpoint.
-    config = json.loads(args.config.read_text())
-    normalize = config.get("normalize", True)
-    stats = config.get("channel_stats") if normalize else None
-    if normalize and stats is None:
-        parser.error("Missing training XYZ statistics in --config")
+    if args.prepared_xyz:
+        model = "SCNN" if args.prepared_xyz == "scrambled" else "DCNN"
+        # Preserve the translation already present in scrambled frames.
+        stats = dict(load_model_channel_stats(model), center_frames=False)
+        normalize = True
+        config = {"scramble": False, "scramble_eval": False}
+    else:
+        config = json.loads(args.config.read_text())
+        normalize = config.get("normalize", True)
+        stats = config.get("channel_stats") if normalize else None
+        if normalize and stats is None:
+            parser.error("Missing training XYZ statistics in --config")
     if args.batch_size < 1:
         parser.error("--batch-size must be positive")
 
@@ -59,7 +71,8 @@ def main():
                 count = f.get_slice("data").get_shape()[0]
                 is_train = path.name.startswith("train_shard_") or "train" in path.relative_to(source).parts
                 scramble = config["scramble" if is_train else "scramble_eval"]
-                transforms = generate_shard_scramble_targets(path.name, count)
+                if scramble:
+                    transforms = generate_shard_scramble_targets(path.name, count)
 
                 destination = output / path.relative_to(source).with_suffix("")
                 destination.mkdir(parents=True, exist_ok=True)
@@ -67,7 +80,8 @@ def main():
                 for start in range(0, count, args.batch_size):
                     end = min(start + args.batch_size, count)
                     batch = {key: f.get_slice(key)[start:end] for key in keys}
-                    batch["transforms"] = transforms[start:end]
+                    if scramble:
+                        batch["transforms"] = transforms[start:end]
 
                     # Pack XYZ into pixels using the same preprocessing function as training.
                     images, labels = prepare_image_batch(
@@ -83,6 +97,7 @@ def main():
                         str(temporary),
                         metadata={"source_shard": str(path.relative_to(source)),
                                   "start": str(start), "end_exclusive": str(end),
+                                  "source_xyz": args.prepared_xyz or "raw",
                                   "scramble": str(scramble).lower(),
                                   "channel_stats": json.dumps(stats),
                                   "normalize": str(normalize).lower()},
