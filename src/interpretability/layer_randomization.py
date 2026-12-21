@@ -23,6 +23,7 @@ from src.interpretability.adebayo_metrics import (
 from src.interpretability.adebayo_metrics import (
     similarity_metrics,
 )
+from src.interpretability.rgb_baseline import BASELINE_METHODS
 from src.interpretability.sanity_config import (
     DEFAULT_IG_BATCH_SIZE,
     DEFAULT_IG_STEPS,
@@ -127,15 +128,17 @@ def load_images(directory, split=DEFAULT_SPLIT):
 
 
 def run_methods(model, x, target, steps, perturbations, ig_batch_size=DEFAULT_IG_BATCH_SIZE,
-                methods=METHODS, occlusion_baseline=None):
+                methods=METHODS, baseline=None):
     """Compute signed attributions for one fixed target; return raw CPU tensors."""
     model.eval()
     results = {}
+    if BASELINE_METHODS.intersection(methods) and (baseline is None or baseline.shape != x.shape):
+        raise ValueError('IG and occlusion require a sampled RGB baseline matching the input')
 
     if 'integrated_gradients' in methods:
-        # Integrate from the zero input and keep the convergence delta for diagnostics.
+        # Integrate from the sampled RGB image and keep the convergence delta for diagnostics.
         ig, delta = IntegratedGradients(model).attribute(
-            x.detach(), target=target, baselines=torch.zeros_like(x),
+            x.detach(), target=target, baselines=baseline,
             n_steps=steps, internal_batch_size=ig_batch_size, return_convergence_delta=True,
         )
         results['integrated_gradients'] = ig.detach().cpu()
@@ -149,19 +152,18 @@ def run_methods(model, x, target, steps, perturbations, ig_batch_size=DEFAULT_IG
         results['saliency'] = saliency.detach().cpu()
 
     if 'occlusion' in methods:
-        joint = occlusion_baseline is not None
         with torch.no_grad():
             scores = Occlusion(model).attribute(
-                x.detach(), target=target, baselines=occlusion_baseline if joint else 0,
-                sliding_window_shapes=(3, 1, 1) if joint else OCCLUSION_WINDOW,
+                x.detach(), target=target, baselines=baseline,
+                sliding_window_shapes=OCCLUSION_WINDOW,
                 strides=(1, OCCLUSION_SHIFT_SIZE, OCCLUSION_SHIFT_SIZE),
                 perturbations_per_eval=perturbations,
             )
             # Captum repeats a joint window's score across XYZ. Store it only once.
-            results['occlusion'] = (scores[:, :1] if joint else scores).cpu()
+            results['occlusion'] = scores[:, :1].cpu()
 
     for name in methods:
-        expected = x[:, :1] if name == 'occlusion' and occlusion_baseline is not None else x
+        expected = x[:, :1] if name == 'occlusion' else x
         if results[name].shape != expected.shape or not torch.isfinite(results[name]).all():
             raise ValueError(f'{name}: invalid attribution output')
     return results
@@ -373,7 +375,7 @@ def explain(
     perturbations=DEFAULT_PERTURBATIONS,
     ig_batch_size=DEFAULT_IG_BATCH_SIZE,
     methods=METHODS,
-    occlusion_baseline=None,
+    baseline=None,
 ):
     """Use the predicted class for the reference, then pass that target to every reset."""
     model.eval()
@@ -385,7 +387,7 @@ def explain(
     if not 0 <= target < logits.shape[1]:
         raise ValueError('Target is outside the model class range')
 
-    maps = run_methods(model, x, target, steps, perturbations, ig_batch_size, methods, occlusion_baseline)
+    maps = run_methods(model, x, target, steps, perturbations, ig_batch_size, methods, baseline)
     return Explanation(logits, target, maps)
 
 

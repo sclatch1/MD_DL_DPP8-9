@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import partial
 import os
 from typing import Any, Callable
 
@@ -21,48 +22,17 @@ from src.utils.resolvers import (
 
 
 def solve_methods(interpreter: CaptumInterpreter, method_args) -> dict[str, Callable]:
-    """
-    Resolve a method string to the corresponding interpretability method.
-    :param method_str: String identifier for the interpretability method (e.g., "integrated_gradients").
-    :return: Corresponding interpretability method object.
-    """
-    """
-    """
+    """Bind method settings while accepting a shared baseline for each frame."""
     methods = {}
-    for method, args in method_args.items():
-        if method == "integrated_gradients":
-            n_steps = args["steps"]
-            # keep argparse-driven parameters configurable per run
-            # methods["integrated_gradients"](inputs) = interpreter.integrated_gradients(inputs, target=target, n_steps=n_steps) 
-            methods[method] = lambda inputs, target: interpreter.integrated_gradients(
-                inputs,
-                target=target,
-                n_steps=n_steps,
-            )
-
-        elif method == "saliency":
-            methods[method] = lambda inputs, target: interpreter.saliency(inputs, target=target)
-
-        elif method == "occlusion":
-            patch_size = args["patch_size"]
-            shift_size = args["shift_size"]
-            perturbations_per_eval = args["perturbations_per_eval"]
-            methods[method] = lambda inputs, target: interpreter.occlusion(
-                inputs,
-                target=target,
-                patch_size=patch_size,
-                shift_size=shift_size,
-                perturbations_per_eval=perturbations_per_eval,
-                
-            )
-        else:
-            print(f"Unknown interpretability method '{method}'. Supported methods: 'integrated_gradients', 'saliency', 'occlusion'. Skipping.")
-    if len(methods) == 0:
-        methods["integrated_gradients"] = lambda inputs, target: interpreter.integrated_gradients(
-            inputs,
-            target=target,
-            n_steps=method_args.ig_steps,
-        )
+    if "integrated_gradients" in method_args:
+        methods["integrated_gradients"] = partial(
+            interpreter.integrated_gradients, n_steps=method_args["integrated_gradients"]["steps"])
+    if "saliency" in method_args:
+        methods["saliency"] = interpreter.saliency
+    if "occlusion" in method_args:
+        methods["occlusion"] = partial(interpreter.occlusion, **method_args["occlusion"])
+    if not methods:
+        raise ValueError("No supported attribution method selected")
     return methods
 
 
@@ -143,12 +113,15 @@ class CaptumInterpreter:
         self,
         inputs: torch.Tensor,
         target: int | torch.Tensor | None = None,
-        baselines: torch.Tensor | None = None,
+        *,
+        baselines: torch.Tensor,
         n_steps: int = 50,
         additional_forward_args: Any | None = None,
         internal_batch_size: int | None = None,
         return_convergence_delta: bool = True,
     ) -> AttributionResult:
+        if baselines is None:
+            raise ValueError("Integrated Gradients requires a sampled RGB baseline")
         self._prepare_model()
         ig = IntegratedGradients(self.model)
 
@@ -221,10 +194,14 @@ class CaptumInterpreter:
         self, 
         inputs: torch.Tensor, 
         target: int | torch.Tensor | None = None, 
+        *,
+        baselines: torch.Tensor,
         patch_size: int = 1, 
         shift_size: int = 1, 
         perturbations_per_eval: int = 10,
     ) -> AttributionResult:
+        if baselines is None:
+            raise ValueError("Occlusion requires a sampled RGB baseline")
         self._prepare_model()
         ablator = Occlusion(self.model)
 
@@ -232,9 +209,12 @@ class CaptumInterpreter:
             outputs = self.model(inputs)
         resolved_target = self._resolve_target(outputs, target)
 
-        # Computes occlusion attribution, ablating each patch_size x patch_size patch
-        # shifting in each direction by the default of 1.
-        attributions = ablator.attribute(inputs, target=resolved_target, sliding_window_shapes=(1, patch_size, patch_size), strides=(1, shift_size, shift_size), perturbations_per_eval=perturbations_per_eval)
+        # Replace XYZ together. Captum repeats the joint score over the three channels.
+        attributions = ablator.attribute(
+            inputs, target=resolved_target, baselines=baselines,
+            sliding_window_shapes=(3, patch_size, patch_size),
+            strides=(1, shift_size, shift_size), perturbations_per_eval=perturbations_per_eval,
+        )[:, :1]
 
         return AttributionResult(
             attributions=attributions,

@@ -12,6 +12,7 @@ from src.data.data_preprocessing.utils import extract_pdb_file, extract_pdb_file
 from src.training.LabelEncoder import LabelEncoder
 from src.training.batch_preprocessing import pack_xyz_as_image, _coords_to_tensor, prepare_image_batch
 from src.interpretability.interpretability_utils import AttributionResult, CaptumInterpreter, _initilize_classification_model, solve_methods
+from src.interpretability.rgb_baseline import BASELINE_METHODS, RGBBaseline, add_baseline_options
 from src.utils.resolvers import (
     _extract_class_name,
     _load_config_from_artifacts,
@@ -164,6 +165,7 @@ def generate_interpretability_attribution(
     predicted_class: torch.Tensor,
     sample: torch.Tensor,
     device: torch.device,
+    baseline: torch.Tensor | None = None,
 ) -> dict[str, AttributionResult]:
     """
     Generate interpretability insights using the model's output and the input sample.
@@ -182,7 +184,8 @@ def generate_interpretability_attribution(
         if method != "occlusion":
             sample_batch.requires_grad_(True)
         print(f"Generating interpretability insights using method: {method}")
-        attributions = method_fn(inputs=sample_batch, target=target_idx)
+        kwargs = {"baselines": baseline} if method in BASELINE_METHODS else {}
+        attributions = method_fn(inputs=sample_batch, target=target_idx, **kwargs)
         # store the attribution result in the dictionary
         attributions_results[method] = attributions
     # return the dictionary of attribution results 
@@ -306,6 +309,7 @@ def arg_parser() -> argparse.Namespace:
     parser.add_argument("--blur_top_n", type=int, default=0, help="Number of top attribution pixels to blur for validation. If 0, no blurring based on threshhold is performed.")
     parser.add_argument("--threshold", type=float, default=1.0, help="High attribution threshold as a fraction of the max score for PyMOL visualization (e.g., 0.8 means atoms with scores in the top 20%% will be shown as sticks).")
 
+    add_baseline_options(parser)
     args = parser.parse_args()
     if not 0.0 <= args.threshold <= 1.0:
         parser.error("--threshold must be between 0 and 1.")
@@ -349,7 +353,8 @@ def load_module(model_checkpoint: str, device: torch.device, method_args: dict) 
     return model, methods
 
 
-def execute_interpretability(pdb_file=None, pdb_directory=None, output_dir=None,binding_type=None, blur_top_n=None, model_checkpoint=None, method_args=None, threshold=None, methods=None):
+def execute_interpretability(pdb_file=None, pdb_directory=None, output_dir=None,binding_type=None, blur_top_n=None, model_checkpoint=None, method_args=None, threshold=None, methods=None,
+                             rgb_histogram=None, baseline_seed=42):
     """
     CLI entry point for interpretability tools.
     :param pdb_file: path to a PDB file for generating interpretability insights. If provided, the tool will process the file, feed it into the interpretability model, and output the insights. 
@@ -397,6 +402,7 @@ def execute_interpretability(pdb_file=None, pdb_directory=None, output_dir=None,
     start_time = time.time()
     print(f"transforming samples: {delta_time}")
 
+    sampler = RGBBaseline(rgb_histogram, baseline_seed, model) if BASELINE_METHODS.intersection(methods) else None
     insights = {method: {} for method in methods.keys()}
     print(f"Transformed sample tensor shape: {samples_tensor.shape}, true label: {class_labels[true_labels[0]]}")
     num_atoms = samples[0]["num_atoms"]
@@ -421,7 +427,13 @@ def execute_interpretability(pdb_file=None, pdb_directory=None, output_dir=None,
         print(prob_string, file=open(os.path.join(output_dir, "classification_probabilities.txt"), "a"))
         print(f"Predicted class: {predicted_class}")
 
-        sample_insights: dict[str, AttributionResult] = generate_interpretability_attribution(methods, predicted_class, sample_tensor, device=device)
+        baseline = None
+        if sampler:
+            frame = dict(images=sample_tensor.unsqueeze(0), num_atoms=sample["num_atoms"],
+                         source_shard=sample_prefix, source_index=0)
+            baseline = sampler.draw(frame, device, raw_xyz=True)
+        sample_insights = generate_interpretability_attribution(
+            methods, predicted_class, sample_tensor, device, baseline)
         predicted_class_label = class_labels[predicted_class]  # convert from tensor -> int (class label index) -> label name
 
         for method, attribution_result in sample_insights.items():
@@ -578,7 +590,8 @@ def main():
         binding_type= args.binding_type, 
         blur_top_n=args.blur_top_n,
         model_checkpoint=args.model_checkpoint, 
-        method_args=method_args, 
+        method_args={key: method_args[key] for key in args.methods},
+        rgb_histogram=args.rgb_histogram, baseline_seed=args.baseline_seed,
         threshold=args.threshold
     )
 

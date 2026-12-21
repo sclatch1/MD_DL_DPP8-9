@@ -17,6 +17,8 @@ from src.data.data_loading.HFDataloader import initialize_dataloaders
 from src.training.LabelEncoder import LabelEncoder
 from src.interpretability.interpretability_utils import CaptumInterpreter
 from src.config.training_config import TrainingConfig
+from src.interpretability.rgb_baseline import RGBBaseline, add_baseline_options
+from src.training.batch_preprocessing import prepare_image_batch
 
 
 # Registry to resolve a serialized model name back to an actual class.
@@ -226,7 +228,7 @@ def _prepare_inputs_for_captum(sample: torch.Tensor) -> torch.Tensor:
     raise ValueError(f"Unsupported sample shape {tuple(sample.shape)}. Expected [C,H,W] or flat [features].")
 
 
-def apply_method(method, interpreter: CaptumInterpreter, inputs, target, *args):
+def apply_method(method, interpreter: CaptumInterpreter, inputs, target, args, baseline=None):
     # target controls which class score gradients are taken from.
     # None means Captum uses its default behavior (often predicted class per sample).
     if method == "integrated_gradients":
@@ -234,7 +236,7 @@ def apply_method(method, interpreter: CaptumInterpreter, inputs, target, *args):
         result = interpreter.integrated_gradients(
             inputs,
             target=target,
-            baselines=torch.zeros_like(inputs),
+            baselines=baseline,
             n_steps=args.n_steps,
             internal_batch_size=args.ig_batch_size,
         )
@@ -307,6 +309,7 @@ def argparse_methods() -> dict[str, callable]:
         action="store_true",
         help="Disable per-sample plots and only save aggregated hotspot maps",
     )
+    add_baseline_options(parser)
     args = parser.parse_args()
     return args
 
@@ -344,7 +347,7 @@ def main():
 
     # Build dataloader for only the split requested by the user.
     print("Initializing regular dataloader...")
-    dataloaders = initialize_dataloaders(config, splits=[args.split], keep_all_columns=True)
+    dataloaders = initialize_dataloaders(config, splits=[args.split])
     data_iter = iter(dataloaders[args.split])
 
     # Initialize model, then load learned weights.
@@ -356,6 +359,11 @@ def main():
 
     # Wrap model in Captum interpreter for attribution methods.
     interpreter = CaptumInterpreter(model)
+    sampler = None
+    if "integrated_gradients" in args.methods:
+        if not config.normalize or config.channel_stats is None:
+            raise ValueError("Histogram IG requires standardized RGB inputs")
+        sampler = RGBBaseline(args.rgb_histogram, args.baseline_seed, model)
     class_names = LabelEncoder().get_classes()
     nr_classes = len(class_names)
 
@@ -406,10 +414,10 @@ def main():
         except StopIteration:
             break
 
-        inputs = batch["data"]
-        labels = batch["labels"]
-        dpp_labels = batch.get("dpp_class")  # Keep raw DPP labels for per-class aggregation and display, if available.
-        dpp_raw = batch.get("dpp_class")
+        inputs, labels = prepare_image_batch(
+            batch, device, scramble=config.scramble if args.split == "train" else config.scramble_eval,
+            channel_stats=config.channel_stats if config.normalize else None)
+        dpp_raw = batch.get("dpp_class", [None] * len(inputs))
 
         # Trim coordinates and labels together when the final batch exceeds the sample budget.
         if args.max_total_samples is not None:
@@ -423,11 +431,14 @@ def main():
         if inputs.shape[0] == 0:
             break
 
-        if dpp_raw is None:
-            raise ValueError(
-                "Batch is missing 'dpp_class'. Ensure dataloader keeps this column for DPP8/DPP9 averaging."
-            )
-
+        baseline = None
+        if sampler:
+            frames = [
+                dict(images=image.unsqueeze(0), num_atoms=int(batch["num_atoms"][i]),
+                     normalize=True, source_shard=args.split, source_index=processed_samples + i)
+                for i, image in enumerate(inputs)
+            ]
+            baseline = torch.cat([sampler.baseline(frame, "cpu") for frame in frames]).to(device)
         dpp_labels = [_normalize_dpp_label(value) for value in dpp_raw]
 
         # Captum computes gradients w.r.t. the input. This must be True for attribution methods.
@@ -444,7 +455,7 @@ def main():
 
         # Run each selected attribution method on the same batch.
         for method in args.methods:
-            result = apply_method(method, interpreter, inputs, target, args)
+            result = apply_method(method, interpreter, inputs, target, args, baseline)
 
             # result.attributions is the per-input-feature importance tensor.
             # Typical shape is [batch, channels, height, width] for image-like inputs.
@@ -583,6 +594,8 @@ def main():
     # Save run metadata for reproducibility.
     run_info_path = os.path.join(base_output_dir, "run_info.txt")
     with open(run_info_path, "w", encoding="utf-8") as info:
+        if sampler:
+            info.write(f"rgb_histogram={sampler.path}\nbaseline_seed={sampler.seed}\n")
         info.write(f"checkpoint={args.checkpoint}\n")
         info.write(f"model_class={model_class.__name__}\n")
         info.write(f"methods={','.join(args.methods)}\n")

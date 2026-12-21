@@ -20,7 +20,7 @@ from src.interpretability.layer_randomization import (
     load_model,
     save_pngs,
 )
-from src.interpretability.occlusion import HistogramOcclusion, add_occlusion_options
+from src.interpretability.rgb_baseline import RGBBaseline, add_baseline_options
 from src.interpretability.sanity_config import (
     DEFAULT_IG_STEPS,
     DEFAULT_PERTURBATIONS,
@@ -40,7 +40,7 @@ def main():
     parser.add_argument('--steps', type=int, default=DEFAULT_IG_STEPS)
     parser.add_argument('--perturbations', type=int, default=DEFAULT_PERTURBATIONS)
     parser.add_argument('--device', default=DEFAULT_DEVICE)
-    add_occlusion_options(parser)
+    add_baseline_options(parser)
     args = parser.parse_args()
 
     if args.output_dir.exists():
@@ -49,8 +49,7 @@ def main():
     torch.manual_seed(DEFAULT_SEED)
     samples = load_images(args.image_dir, args.split)
     model = load_model(args.checkpoint, args.device)  # Sets eval mode.
-    occlusion = (HistogramOcclusion(args.occlusion_histogram, args.occlusion_seed, model)
-                 if args.occlusion_histogram else None)
+    sampler = RGBBaseline(args.rgb_histogram, args.baseline_seed, model)
     args.output_dir.mkdir(parents=True)
     settings = {
         key: str(value) if isinstance(value, Path) else value for key, value in vars(args).items()
@@ -58,8 +57,9 @@ def main():
     settings.update(
         seed=DEFAULT_SEED,
         target='original predicted class',
-        baseline='zero' if occlusion is None else 'histogram for occlusion, zero for IG',
-        occlusion_window=(3, 1, 1) if occlusion else OCCLUSION_WINDOW,
+        baseline='rgb_histogram',
+        rgb_histogram=str(sampler.path),
+        occlusion_window=OCCLUSION_WINDOW,
     )
     (args.output_dir / 'settings.json').write_text(json.dumps(settings, indent=2))
 
@@ -68,9 +68,9 @@ def main():
     # Explain the model's predicted class for each frame in file order.
     for i, sample in enumerate(islice(samples, args.limit) if args.limit else samples):
         x = sample['images'].to(args.device)
-        baseline = occlusion.baseline(sample, x.device) if occlusion else None
+        baseline = sampler.baseline(sample, x.device)
         result = explain(model, x, steps=args.steps, perturbations=args.perturbations,
-                         occlusion_baseline=baseline)
+                         baseline=baseline)
         target = result.target
         print(f'Sample {i + 1}: label={sample["label"]}, target={target}', flush=True)
         # Keep the raw signed maps separate from the magnitude previews.

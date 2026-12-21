@@ -1,8 +1,8 @@
 """Shared defaults for the saved-image attribution and randomization runners.
 
 CLI options override the default values for an individual run. Edit the values
-here to change defaults consistently across entry points. IG uses a zero baseline.
-Occlusion defaults to coordinate-wise zero masking unless a histogram is provided.
+here to change defaults consistently across entry points. Integrated Gradients
+and whole-atom occlusion share the same sampled RGB image for each frame.
 Metric-specific SSIM/HOG settings live at the top of adebayo_metrics.py.
 """
 
