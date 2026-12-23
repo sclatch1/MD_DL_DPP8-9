@@ -12,7 +12,7 @@ from src.training.metric_functions import calculate_statistics
 from src.training.utils import get_device
 from src.training.training_loop import training_loop
 from src.infrastructure.dotenvManager import dotenvManager
-from src.config.training_config import TrainingConfig, TestConfig
+from src.config.training_config import TrainingConfig
 from src.training.training_loop import training_loop
 import torch.nn as nn
 import os

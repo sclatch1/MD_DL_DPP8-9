@@ -8,8 +8,6 @@ Submodules
    :maxdepth: 4
 
    src.models.DCNN
-   src.models.LongSequenceAtomTransformer
-   src.models.OneLayer
    src.models.SCNN
    src.models.XGBoostImageClassifier
    src.models.custom_model_template

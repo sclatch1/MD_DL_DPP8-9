@@ -12,7 +12,6 @@ from torch import optim
 from torch.nn import CrossEntropyLoss
 
 from src.training.batch_preprocessing import prepare_image_batch
-from src.transform.tranformators import apply_image_transform, apply_image_transform_noscramble
 from src.utils.utils import calculate_num_cpus
 
 
@@ -146,22 +145,3 @@ class TrainingConfig:
         valid_fields = {f.name for f in fields(cls)}
         data = {k: v for k, v in data.items() if k in valid_fields}
         return cls(**data)
-
-
-
-
-@dataclass
-class TestConfig():
-    """Configuration for validation runs"""
-    # Number of samples per batch during evaluation.
-    batch_size: int = 32
-    # Fraction of the dataset split to evaluate.
-    dataset_size: float = 0.15
-    # Loss function callable used for reporting evaluation loss.
-    critrion: Callable = CrossEntropyLoss
-    # Batch size used inside dataset.map during preprocessing.
-    transform_batch_size:int = 32
-    # Number of CPU workers used by the evaluation pipeline.
-    num_cpus:int = field(default_factory=calculate_num_cpus)
-
-

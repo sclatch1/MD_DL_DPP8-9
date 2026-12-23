@@ -7,13 +7,8 @@ import re
 import torch
 from dotenv import load_dotenv
 load_dotenv()
-from src.models.DCNN import DCNN
-from src.models.LongSequenceAtomTransformer import LongSequenceAtomTransformer
-from src.models.OneLayer import OneLayerNet
-from src.models.SCNN import SCNN
 from src.data.data_loading.HFDataloader import initialize_dataloaders
 from src.training.model_testing import model_testing
-from src.training.batch_preprocessing import prepare_image_batch, prepare_sequence_batch
 from src.config.training_config import TrainingConfig
 from src.training.utils import load_model
 # logging
@@ -21,7 +16,6 @@ from src.infrastructure.logger import init_logger, get_logger, DEBUG as LOGGING_
 
 from src.utils.resolvers import (
 	MODEL_REGISTRY,
-	BATCH_PREPARATION_REGISTRY,
 	_extract_class_name,
 	_load_config_from_artifacts,
 	_build_test_dataloader,
@@ -146,7 +140,7 @@ def test_model() -> None:
 
 	criterion = config.criterion() if config.criterion else torch.nn.CrossEntropyLoss()
 	batch_preparation_fn = config.configure_batch_preparation(
-		_resolve_batch_preparation_fn(config, model_name)
+		_resolve_batch_preparation_fn(config)
 	)
 	test_loaders = _build_test_dataloader(config, splits=args.splits )
 	logging.info(f"Evaluating checkpoint: {checkpoint_path}")

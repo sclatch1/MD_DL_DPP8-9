@@ -15,7 +15,6 @@ Subpackages
    src.interpretability
    src.models
    src.training
-   src.transform
    src.utils
 
 Module contents

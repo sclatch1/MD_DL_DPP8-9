@@ -9,25 +9,13 @@ import matplotlib.pyplot as plt
 import torch
 from dotenv import load_dotenv
 
-from src.models.DCNN import DCNN
-from src.models.LongSequenceAtomTransformer import LongSequenceAtomTransformer
-from src.models.OneLayer import OneLayerNet
-from src.models.SCNN import SCNN
+from src.utils.resolvers import MODEL_REGISTRY
 from src.data.data_loading.HFDataloader import initialize_dataloaders
 from src.training.LabelEncoder import LabelEncoder
 from src.interpretability.interpretability_utils import CaptumInterpreter
 from src.config.training_config import TrainingConfig
 from src.interpretability.rgb_baseline import RGBBaseline, add_baseline_options
 from src.training.batch_preprocessing import prepare_image_batch
-
-
-# Registry to resolve a serialized model name back to an actual class.
-MODEL_REGISTRY = {
-    "SCNN": SCNN,
-    "OneLayerNet": OneLayerNet,
-    "DCNN": DCNN,
-    "LongSequenceAtomTransformer": LongSequenceAtomTransformer,
-}
 
 
 def _extract_class_name(class_value) -> str | None:

@@ -1,9 +1,7 @@
 from src.models.SCNN import SCNN
-from src.models.OneLayer import OneLayerNet
 from src.models.DCNN import DCNN
-from src.models.LongSequenceAtomTransformer import LongSequenceAtomTransformer
 from src.data.data_loading.HFDataloader import initialize_dataloaders
-from src.training.batch_preprocessing import prepare_image_batch, prepare_sequence_batch
+from src.training.batch_preprocessing import prepare_image_batch
 from src.config.training_config import TrainingConfig
 import os 
 import torch
@@ -14,15 +12,8 @@ import ast
 
 MODEL_REGISTRY = {
 	"SCNN": SCNN,
-	"OneLayerNet": OneLayerNet,
 	"DCNN": DCNN,
-	"LongSequenceAtomTransformer": LongSequenceAtomTransformer,
 }
-
-BATCH_PREPARATION_REGISTRY = {
-	"LongSequenceAtomTransformer": prepare_sequence_batch,
-}
-
 
 
 def _build_test_dataloader(config: TrainingConfig, splits=["test"]):
@@ -30,10 +21,10 @@ def _build_test_dataloader(config: TrainingConfig, splits=["test"]):
 	return dataloaders
 
 
-def _resolve_batch_preparation_fn(config: TrainingConfig, model_name: str):
+def _resolve_batch_preparation_fn(config: TrainingConfig):
 	if callable(getattr(config, "batch_preparation_fn", None)):
 		return config.batch_preparation_fn
-	return BATCH_PREPARATION_REGISTRY.get(model_name, prepare_image_batch)
+	return prepare_image_batch
 
 
 def _extract_class_name(class_value) -> str | None:
