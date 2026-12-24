@@ -35,6 +35,27 @@ source .venv/bin/activate
   ```
 - For interpretability tasks, use `requirements-interpretability.txt`.
 
+### Local Jupyter on Apple silicon (uv)
+
+From the repository root on an M-series Mac:
+
+```bash
+uv venv --python 3.12 .venv-mac
+uv pip install --python .venv-mac/bin/python -r requirements-mac-notebook.txt
+.venv-mac/bin/python -m jupyter lab
+```
+
+In a notebook, select the environment's Python kernel and check the available device:
+
+```python
+import torch
+device = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
+print(device)
+```
+
+When calling the sanity-check CLI locally, pass `--device mps` explicitly if
+the check prints `mps`; its automatic default only detects CUDA or CPU.
+
 ---
 
 ## Usage
@@ -55,9 +76,10 @@ HF_DATASETS_DISABLE_PROGRESS_BARS=1 # disable progress bars as gpulab is not int
 - The data pipeline is implemented in `src/data_preprocessing/` and `src/data_loading/`. 
 - The pipeline converts raw molecular dynamics trajectory data (PDB files) in `${COMPRESSED_DATASET_DIR` and `COMPRESSED_EXTERNAL_DATASET_DIR` into a format suitable located  for model training (Arrow datasets in `DATASET_DIR` and Safetensors in `SAFETENSOR_DIR`).
 
-Use the following command to run the preprocessing pipeline (ensure the `.env` file is set up correctly):
+Configure `.env` before preprocessing the raw dataset.
 ```bash
-python3 -m src.interpretability.run_interpretability_all_trajectories 
+python3 -m src.data.data_preprocessing.complete_data_preprocessing_pipeline
+```
 
 
 ### API Documentation
@@ -67,12 +89,12 @@ python3 -m src.interpretability.run_interpretability_all_trajectories
 The project also supports generating comprehensive documentation using Sphinx. See [`docs/docs_readme.md`](docs/docs_readme.md) for detailed instructions on setting up and building Sphinx documentation.
 
 ### Running Experiments
-- A convenience script `run_experiment.sh` exists for running typical experiments.
+- On GPULab, `run_command.sh` sources `setup_script_fetch.sh`, which resets the checkout to `origin/main` before running the command.
 - Many experiments are implemented under `src/experiments/`.
 - Example: run the simple CNN experiment (uses the workspace venv or Docker task):
 
 ```bash
-python3 -m src.experiments.SCNN
+python3 -m src.experiments.scnn
 ```
 
 
@@ -108,62 +130,82 @@ This project provides a Docker image for reproducible environments with PyTorch 
 
 ### Quick Commands Reference
 - Run data preprocessing pipeline: `python3 -m src.data.data_preprocessing.complete_data_preprocessing_pipeline`
-- Start training: `python3 -m src.experiments.SCNN`
-- Test trained model: `python3 -m src.experiments.SCNN_test`
+- Start training: `python3 -m src.experiments.scnn`
+- Test trained model: `python3 -m src.cli.test_model --checkpoint PATH --splits external`
 - Run interpretability analysis: `python3 -m src.interpretability.run_interpretability_all_trajectories`
 
 
 
-### Environment Setup
-- Ensure all necessary source code files are in the `src/` directory and importable.
-- The `setup_script.sh` can help automate environment setup.
-
 - Example usage: `cat example_usage.txt`
+
+### Sharded attribution runs
+
+Run `trained_maps` once per split and attribution method. Each command creates
+its own directory under `output/SCNN/val/` in this example.
+
+```bash
+python3 -m src.cli.trained_maps --model scnn --image-dir dataset/rgb_scrambled --splits val --methods saliency
+python3 -m src.cli.trained_maps --model scnn --image-dir dataset/rgb_scrambled --splits val --methods integrated_gradients
+python3 -m src.cli.trained_maps --model scnn --image-dir dataset/rgb_scrambled --splits val --methods occlusion
+```
+
+By default the command processes all shards in the split. Use `--shard-start`
+and `--shard-end` to select a subset. For a trial or repeat run, choose a
+fresh model directory with `--output-dir`. Existing split/method directories
+are never overwritten.
+
+- `saliency_maps/shard_0000.safetensors` stores trained maps of shape
+  `[frames, channels, 168, 168]`, with three channels for gradients and one
+  for occlusion. It includes labels, targets, logits, atom counts, source
+  indices, RGB batch references and checksums, and the IG delta when applicable.
+  Keep the original RGB files at their recorded paths.
+- `layer_randomization/shard_0000.safetensors` stores four similarity measures,
+  randomized predictions, target logits and optional absolute IG deltas in the
+  same frame order. Each tensor has shape `[frames, layers]` with the default
+  seed 42. Use `--seed` to choose one other seed. No randomized maps
+  or self-comparisons are saved.
+- `settings.json` records the common protocol. `COMPLETED.json` reports
+  the number of frames processed in each shard.
+
+After a run finishes, aggregate its metric shards on CPU. The summary contains means, sample
+standard deviations and counts of valid, undefined and total observations
+per layer and metric across frames.
+
+```bash
+python3 -m src.cli.aggregate_metrics --input-dir output/SCNN/val/saliency/layer_randomization
+python3 -m src.interpretability.plot_sanity output/SCNN/val/saliency
+python3 -m src.cli.deletion_insertion --maps-dir output/SCNN/val/saliency/saliency_maps --methods saliency
+```
 
 ### Independent SCNN layer sanity checks
 
 See the [function and configuration guide](docs/sanity_checks_functions.md) for
 an explanation of every sanity-check function and where to change defaults.
 
-For GPULab's job **Command** field, use the Bash launcher:
+Integrated Gradients and occlusion share a sampled reference image per frame.
+The runner draws one RGB triplet per atom and fixes it across layer resets.
+The default histogram is `dataset/rgb_distributions/scrambled.safetensors`
+for SCNN and `dataset/rgb_distributions/unscrambled.safetensors` for DCNN.
+Use `--rgb-histogram` to select another file and `--baseline-seed` to change
+the draws (default 42). Gradient saliency alone needs no histogram.
 
-```bash
-bash /project_antwerp/MD_DL_DPP8-9/run_sanity_checks.sh "output/sanity_training1"
-```
+The runner selects the latest checkpoint by default. Set `--checkpoint`
+to use a particular trained model and `--target` to explain a fixed class.
 
-The launcher sources `setup_script.sh`, installs missing interpretability
-dependencies, and runs all five layers with the default seeds. Set
-`checkpoint_path` at the top of `run_sanity_checks.sh` to your trained SCNN;
-it currently selects `SCNN/sam_thesis_model/current_best_model_epoch_35.pth`
-under `output/models`. Relative output paths
-are resolved from the repository root. Use a new output directory.
-
-Run directly from the terminal over every image in every training shard/batch
-file; no notebook or PDB manifest is needed:
-
-```bash
-python -m src.cli.sanity_check_layers \
-  --image-dir /path/to/saved/images \
-  --checkpoint /path/to/SCNN/checkpoint.pth \
-  --output-dir /path/to/new/sanity_run \
-  --split train --seeds 42 43 44 --device cuda
-```
-
-Each layer (`conv1`, `conv2`, `fc1`, `fc2`, `fc3`) is independently reinitialized
-from a fresh trained-model copy, including weights and bias, for each seed.
+For the SCNN, each layer (`conv1`, `conv2`, `fc1`, `fc2`, `fc3`) is independently reinitialized
+from a fresh trained-model copy, including weights and bias.
 All three methods (Integrated Gradients, Saliency, Occlusion) explain the same
 original target class throughout. There is no retraining or cumulative reset.
-Use a trusted **SCNN** checkpoint; the existing `run_saliency.sh` points to DCNN
-and is not the launcher for this experiment.
+Use a trusted checkpoint matching the selected architecture.
 
 Similarity metrics follow [Adebayo et al., section 2.2 and appendix B](https://arxiv.org/html/1810.03292v3):
 
-| CSV metric | Comparison |
+| Metric | Comparison |
 | --- | --- |
 | `spearman_signed` | Rank correlation of signed valid coordinate attributions |
 | `spearman_absolute` | Rank correlation of absolute valid coordinate attributions |
 | `ssim` | Structural similarity of signed spatial maps, window size 5 |
-| `hog_pearson` | Pearson correlation of HOG descriptors, 16x16-pixel cells |
+| `hog_pearson` | Pearson correlation of HOG descriptors, 8x8-pixel cells |
 
 Install the updated dependencies on GPULab before using the same command:
 
@@ -171,12 +213,12 @@ Install the updated dependencies on GPULab before using the same command:
 python -m pip install -r requirements-interpretability.txt
 ```
 
-Spearman flattens all three valid coordinate channels, using average ranks for
-ties; it does not first sum their magnitudes. For the spatial metrics, we sum
+Spearman ranks one score per valid atom for occlusion and three coordinate
+scores per valid atom for the gradient methods. Ties receive average ranks. For the spatial metrics, we sum
 signed channels and divide each map by its maximum absolute valid value to keep
 values within [-1, 1]. SSIM uses data_range=2 and a uniform 5x5 window. HOG uses
-9 orientations, 16x16 cells, 3x3-cell blocks and L2-Hys normalization, without
-square-root transformation. Every setting and the scikit-image version are saved.
+9 orientations, 8x8 cells, 2x2-cell blocks and L2-Hys normalization, without
+square-root transformation. Metric settings are saved in `settings.json`.
 
 This adapts the paper's metric families to the MD encoding, rather than exactly
 reproducing its ImageNet experiment: rankings exclude padding; SSIM averages
@@ -188,25 +230,20 @@ SSIM/HOG measure structure in the encoded atom-order grid, not 3D molecular
 geometry. The paper used those metrics for natural ImageNet images. No map
 resizing, absolute-value conversion for spatial metrics, or PNG quantization occurs.
 
-Outputs:
+Deletion/insertion writes one `shard_XXXX.safetensors` table per source shard
+and one AUC summary per run. Each row represents a frame and ranking method.
+Read the curves with `src.interpretability.results.load_rows(path)`.
+Use `--plot` to plot averages over the saved curve shards.
 
-- `metrics.csv`: one comparison per sample, layer, seed, and method, with source
-  file/row identifiers and prediction diagnostics.
-- `summary.csv`: metric mean and sample standard deviation over sample/seed pairs,
-  grouped by layer and method.
-- `per_seed_summary.csv`: mean and sample standard deviation across samples,
-  separately for each seed, layer, and method.
-- `seed_means_summary.csv`: mean and sample standard deviation across per-seed
-  sample means, showing variation across random initializations.
-- `settings.json` and `COMPLETED.json`: configuration and successful completion.
+Use `safetensors.torch.load_file` for maps and
+`src.interpretability.results.load_rows(path)` for tables. Text columns are JSON
+arrays in the SafeTensors metadata. Undefined scores are NaN. Sample SD uses
+`ddof=1` and is descriptive because MD frames may be correlated.
 
-Undefined similarities are blank and counted separately; SD uses `ddof=1` and
-is blank below two valid observations. These SDs are descriptive, not standard
-errors; MD frames may be correlated. High similarity indicates limited
-sensitivity to the randomized layer, without a universal pass/fail threshold.
+Generate similarity plots later with
+`python -m src.interpretability.plot_sanity OUTPUT_DIR`.
 
-Use `--layers conv1 fc3` to select layers or `--save-attributions` to retain raw
-maps (potentially large). There is no dataset sample limit. With the defaults,
-each image requires 16 sets of three attributions: one trained reference and
-15 randomized models. Coordinate-wise occlusion is expensive. Always use a new
+Use `--layers conv1 fc3` to select layers. The default layer seed is 42.
+Each frame uses one trained reference and one reset per selected layer
+(5 for SCNN and 12 for DCNN). Whole-atom occlusion is expensive. Always use a new
 output directory; a failed run retains partial metrics without a completion marker.

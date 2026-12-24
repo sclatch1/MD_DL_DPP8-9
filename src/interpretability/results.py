@@ -11,50 +11,9 @@ def _image_digest(image):
     return hashlib.sha256(image.detach().cpu().contiguous().numpy()).hexdigest()
 
 
-def save_trained_maps(path, explanation, sample):
-    """Keep the original RGB batch as the single source for all method runs."""
-    fields = sample.copy()
-    if 'tensor_file' in fields and 'index_in_file' in fields:
-        fields['image_sha256'] = _image_digest(fields.pop('images'))
-    save_maps(path, explanation, **fields)
-
-
-def load_map_image(file):
-    """Read the referenced frame or an embedded image from an older map."""
-    if 'images' in file.keys():
-        return file.get_tensor('images')
-
-    metadata = file.metadata()
-    path = json.loads(metadata['tensor_file'])
-    index = file.get_tensor('index_in_file').item()
-    with safe_open(path, framework='pt', device='cpu') as batch:
-        image = batch.get_slice('images')[index:index + 1]
-    if _image_digest(image) != json.loads(metadata['image_sha256']):
-        raise ValueError(f'RGB frame {index} in {path} differs from the original attribution input')
-    return image
-
-
-def save_maps(path, explanation, **fields):
-    fields.update(target=explanation.target, logits=explanation.logits, **explanation.maps)
-
-    # Store independent CPU copies so saved tensors do not share model storage.
-    tensors, metadata = {}, {}
-    for key, value in fields.items():
-        if isinstance(value, torch.Tensor):
-            tensors[key] = value.detach().to(device="cpu", copy=True, memory_format=torch.contiguous_format)
-        elif isinstance(value, (int, float)):
-            tensors[key] = torch.tensor(value)
-        else:
-            metadata[key] = json.dumps(value)
-
-    save_file(tensors, str(path), metadata=metadata)
-
-
-def save_rows(path, rows, *, shared=None):
+def save_rows(path, rows):
     """Store numeric columns as tensors and text columns as JSON arrays."""
     tensors, metadata = {}, {}
-    if shared:
-        metadata['_shared'] = json.dumps(shared)
     for key in rows[0]:
         values = [row[key] for row in rows]
         if key in ('layer', 'method', 'metric', 'split', 'source_shard', 'tensor_file'):
@@ -74,10 +33,15 @@ def save_rows(path, rows, *, shared=None):
 
 
 def load_rows(path):
-    """Expand shared sample fields while preserving the previous row format."""
+    """Read deletion/insertion tables or a layer-by-metric summary."""
     with safe_open(str(path), framework='pt', device='cpu') as f:
         columns = {k: json.loads(v) for k, v in f.metadata().items()}
-        shared = columns.pop('_shared', {})
+        if 'metrics' in columns and 'layers' in columns and 'mean' in f.keys():
+            values = {k: f.get_tensor(k).tolist() for k in f.keys()}
+            return [dict(layer=layer, method=columns['method'], metric=metric,
+                         **{k: matrix[i][j] for k, matrix in values.items()})
+                    for i, layer in enumerate(columns['layers'])
+                    for j, metric in enumerate(columns['metrics'])]
         columns.update({k: f.get_tensor(k).tolist() for k in f.keys()})
 
-    return [shared | dict(zip(columns, values)) for values in zip(*columns.values(), strict=True)]
+    return [dict(zip(columns, values)) for values in zip(*columns.values(), strict=True)]

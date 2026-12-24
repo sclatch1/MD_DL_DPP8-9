@@ -14,7 +14,7 @@ METRICS = ('deletion', 'insertion')
 def summarize_curves(path, methods):
     """Accumulate both curves in one pass without keeping every frame in memory."""
     stats = {}
-    for file in sorted(path.glob('sample_*.safetensors')):
+    for file in sorted(path.glob('shard_*.safetensors')):
         for row in load_rows(file):
             method = row['method']
             if methods and method not in methods:
@@ -44,17 +44,13 @@ def summarize_curves(path, methods):
 
 
 def plot_deletion_insertion(path, methods=None, model=None, split=None, show=False):
-    """Save one two-panel figure per method alongside the sample files."""
+    """Save one two-panel figure per method alongside the shard files."""
     import matplotlib.pyplot as plt
 
     path = Path(path)
     settings_file = path / 'settings.json'
     settings = json.loads(settings_file.read_text()) if settings_file.exists() else {}
-    # Older runs only record the checkpoint path, typically models/SCNN/run/model.pth.
-    checkpoint = Path(settings.get('checkpoint') or '')
-    model = model or settings.get('model') or next(
-        (part.upper() for part in checkpoint.parts if part.upper() in ('SCNN', 'DCNN')), None
-    )
+    model = model or settings.get('model')
     split = split or settings.get('split', '')
     split_name = {'val': 'validation', 'train': 'training'}.get(split, split)
 
@@ -88,7 +84,7 @@ def plot_deletion_insertion(path, methods=None, model=None, split=None, show=Fal
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('path', type=Path, help='Directory containing sample_*.safetensors')
+    parser.add_argument('path', type=Path, help='Directory containing shard_*.safetensors')
     parser.add_argument('--methods', nargs='+', help='Default: all saved methods')
     parser.add_argument('--model', help='Override the model name in the title')
     parser.add_argument('--split', help='Override the dataset split in the title')

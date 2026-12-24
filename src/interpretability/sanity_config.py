@@ -18,7 +18,5 @@ OCCLUSION_WINDOW = (3, OCCLUSION_PATCH_SIZE, OCCLUSION_PATCH_SIZE)
 
 # Experiment settings.
 LAYERS = ('conv1', 'conv2', 'fc1', 'fc2', 'fc3')
-DEFAULT_SEEDS = (42,)
 DEFAULT_SPLIT = 'train'
 DEFAULT_TARGET = None            # None explains the trained model's prediction.
-DEFAULT_SAVE_ATTRIBUTIONS = True

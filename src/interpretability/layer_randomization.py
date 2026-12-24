@@ -1,28 +1,19 @@
 """Independent SCNN/DCNN layer randomization against trained-model attributions.
 
-Each (layer, seed) resets only that layer using its architecture's initialization.
+Each reset initializes only the selected layer using its architecture's initialization.
 All other parameters remain trained. No retraining occurs.
 """
 
 import copy
 import hashlib
-import json
-import math
 from dataclasses import dataclass
 from pathlib import Path
 
 import torch
 from captum.attr import IntegratedGradients, Occlusion, Saliency
-from matplotlib import colormaps
-from PIL import Image, ImageDraw
 from safetensors import safe_open
 
-from src.interpretability.adebayo_metrics import (
-    METRICS as METRICS,
-)
-from src.interpretability.adebayo_metrics import (
-    similarity_metrics,
-)
+from src.interpretability.adebayo_metrics import similarity_metrics
 from src.interpretability.rgb_baseline import BASELINE_METHODS
 from src.interpretability.sanity_config import (
     DEFAULT_IG_BATCH_SIZE,
@@ -50,7 +41,6 @@ MAX_ATOMS = IMAGE_SHAPE[1] * IMAGE_SHAPE[2]
 DEFAULT_DEVICE = 'cuda' if torch.cuda.is_available() else 'cpu'
 DEFAULT_SEED = 42
 SUPPORTED_SPLITS = ('train', 'val', 'test', 'external')
-PREVIEW_COLORMAP = 'inferno'
 
 
 def load_model(checkpoint, device):
@@ -239,112 +229,6 @@ def randomize_layer(model, layer, seed):
     return randomized.to(device).eval()
 
 
-def save_pngs(sample, results, directory, *, save_input=True):
-    """Save previews using absolute channel sums; hide padding and scale each map separately."""
-    directory.mkdir(parents=True, exist_ok=False)
-    if save_input:
-        image = sample['images'][0].detach().cpu().permute(1, 2, 0).contiguous()
-        if not sample.get('normalize', True):
-            # Scale a preview copy using valid atoms so raw model inputs stay intact.
-            image = image.clone()
-            atoms = image.view(-1, 3)[:sample['num_atoms']]
-            centered = atoms - atoms.mean(dim=0)
-            radius = centered.norm(dim=1).max().clamp_min(1e-8)
-            atoms.copy_((centered / radius + 1) * 0.5)
-        pixels = image.clamp(0, 1).mul(255).round().to(torch.uint8).numpy()
-        Image.fromarray(pixels).save(directory / 'input.png')
-
-    scales = {}
-    for method in METHODS:
-        # Channel magnitude per atom. Exclude padding from display and scaling.
-        scores = results[method][0].detach().cpu().abs().sum(0).clone()
-        scores.flatten()[sample['num_atoms'] :] = 0
-        maximum = float(scores.max())
-        normalized = scores / maximum if maximum > 0 else torch.zeros_like(scores)
-        colors = colormaps[PREVIEW_COLORMAP](normalized.numpy(), bytes=True)[..., :3].copy()
-        colors.reshape(-1, 3)[sample['num_atoms'] :] = 0
-        Image.fromarray(colors).save(directory / f'{method}.png')
-        scales[method] = maximum
-    (directory / 'display_settings.json').write_text(
-        json.dumps(
-            dict(
-                score='sum of absolute channel attributions',
-                normalization='per-map maximum',
-                maxima=scales,
-                padding='black',
-                colormap=PREVIEW_COLORMAP,
-            ),
-            indent=2,
-        )
-    )
-
-
-def save_comparisons(directory, layers, seed):
-    """Repeat the input and trained reference on each page of five independent resets."""
-    for method in METHODS:
-        for start in range(0, len(layers), 5):
-            panels = [('Input', directory / 'input.png'), ('Trained', directory / f'{method}.png')]
-            for layer in layers[start : start + 5]:
-                panels.append((layer, directory / f'seed_{seed}' / layer / f'{method}.png'))
-            sheet = Image.new('RGB', (240 * len(panels), 310), 'white')
-            draw = ImageDraw.Draw(sheet)
-            draw.text(
-                (8, 6), f'{method} | seed {seed} | one layer randomized at a time', fill='black'
-            )
-            for i, (label, path) in enumerate(panels):
-                x = 240 * i + 8
-                draw.text((x, 32), label, fill='black')
-                with Image.open(path) as image:
-                    sheet.paste(image.resize((224, 224)), (x, 54))
-            draw.text((8, 286), 'Each map is scaled to its own maximum.', fill='black')
-            page = start // 5 + 1
-            sheet.save(directory / f'{method}_seed_{seed}_page_{page}.png')
-
-
-class MetricSummary:
-    """Online mean and sample SD (ddof=1), retaining undefined-value counts."""
-
-    def __init__(self):
-        """Initialize streaming metric accumulators."""
-        self.groups = {}
-
-    def add(self, layer, method, metrics):
-        """Update online mean/variance; count nonfinite scores separately."""
-        for metric, value in metrics.items():
-            key = (layer, method, metric)
-            state = self.groups.setdefault(key, dict(total=0, count=0, mean=0.0, m2=0.0))
-            state['total'] += 1
-
-            # Count undefined scores in the total but exclude them from the running moments.
-            if not math.isfinite(value):
-                continue
-            state['count'] += 1
-
-            # Update the mean and sum of squared deviations without storing earlier scores.
-            delta = value - state['mean']
-            state['mean'] += delta / state['count']
-            state['m2'] += delta * (value - state['mean'])
-
-    def rows(self):
-        """Return mean, sample SD (ddof=1), and counts; undefined values are blank."""
-        rows = []
-        for (layer, method, metric), state in self.groups.items():
-            n = state['count']
-            rows.append(
-                dict(
-                    layer=layer,
-                    method=method,
-                    metric=metric,
-                    mean=state['mean'] if n else None,
-                    std=math.sqrt(max(0.0, state['m2']) / (n - 1)) if n > 1 else None,
-                    n_valid=n,
-                    n_undefined=state['total'] - n,
-                    n_total=state['total'],
-                )
-            )
-        return rows
-
-
 @dataclass
 class Explanation:
     """One prediction and selected attribution maps for a single fixed class."""
@@ -360,10 +244,6 @@ class Explanation:
     @property
     def target_logit(self):
         return float(self.logits[0, self.target])
-
-    def payload(self):
-        """Keep the original saved .pt format."""
-        return dict(target=self.target, logits=self.logits, results=self.maps)
 
 
 def explain(
@@ -401,15 +281,12 @@ def compare_explanations(original, changed, num_atoms):
     }
 
 
-def independent_resets(reference, x, original, layers, seeds, **options):
-    """Yield only independent resets, keeping one changed map set at a time."""
-
-    # Keep the original target even if a reset changes the predicted class.
+def independent_resets(reference, x, original, layers, seed, **options):
+    """Yield one independent reset per layer in the recorded layer order."""
     for layer in layers:
-        for seed in seeds:
-            print(f'Randomizing {layer}, seed={seed}', flush=True)
-            reset = randomize_layer(reference, layer, seed)
-            changed = explain(reset, x, original.target, **options)
-            del reset
-            yield layer, seed, changed
-            del changed
+        reset = randomize_layer(reference, layer, seed)
+        # Keep the trained target even if the randomized prediction changes.
+        changed = explain(reset, x, original.target, **options)
+        del reset
+        yield changed
+        del changed

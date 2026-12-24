@@ -15,9 +15,9 @@ HISTOGRAM_DIR = Path(__file__).resolve().parents[2] / 'dataset' / 'rgb_distribut
 
 
 def add_baseline_options(parser):
-    parser.add_argument('--rgb-histogram', '--occlusion-histogram', type=Path,
+    parser.add_argument('--rgb-histogram', type=Path,
                         help='Joint RGB histogram for IG and occlusion (default: model-specific histogram)')
-    parser.add_argument('--baseline-seed', '--occlusion-seed', type=int, default=42,
+    parser.add_argument('--baseline-seed', type=int, default=42,
                         help='Base seed for reproducible per-frame RGB draws')
 
 

@@ -31,8 +31,8 @@ def plot_sanity(path):
                 ax.errorbar(x, means, yerr=errors, marker='o', capsize=4,
                             label=method.replace('_', ' ').title())
             ax.set_xticks(range(len(names)), names, rotation=65 if max(map(len, names)) > 10 else 0)
-            ax.set_xlabel('Layer' if 'original' in layers else 'Independently randomized layer')
-            ax.set_ylabel('Mean similarity ± 1 SD across seeds')
+            ax.set_xlabel('Independently randomized layer')
+            ax.set_ylabel('Mean similarity ± 1 SD across frames')
             ax.set_title(metric.replace('_', ' ').upper())
             ax.axhline(0, color='gray', linewidth=0.8)
             ax.grid(axis='y', alpha=0.25)
@@ -46,9 +46,10 @@ if __name__ == '__main__':
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output_dir', type=Path)
-    files = list(parser.parse_args().output_dir.rglob('seed_means_summary.safetensors'))
+    root = parser.parse_args().output_dir
+    files = [p for p in root.rglob('summary.safetensors') if p.parent.name == 'layer_randomization']
     if not files:
-        parser.error('No seed_means_summary.safetensors found')
+        parser.error('No summaries found. Aggregate the metric shards first.')
     for path in files:
         plot_sanity(path)
         print(path.parent / 'plots')

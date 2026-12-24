@@ -6,22 +6,34 @@ import json
 import math
 import os
 from datetime import datetime
-from itertools import islice
+from itertools import groupby, islice
 from pathlib import Path
 
 import torch
 from dotenv import dotenv_values
 from safetensors import safe_open
 
-from src.cli.run_interpretability import ROOT, SAMPLE_FIELDS
 from src.interpretability import layer_randomization as ir
 from src.interpretability.deletion_insertion import STEPS, evaluate
 from src.interpretability.rgb_baseline import BASELINE_METHODS, RGBBaseline, add_baseline_options, frame_seed
-from src.interpretability.results import load_map_image, save_rows
+from src.interpretability.results import save_rows
+from src.interpretability.shard_results import read_shard
 from src.interpretability.sanity_config import DEFAULT_IG_STEPS, METHODS
 from src.training.batch_preprocessing import (
     REFERENCE_TRANSLATION_RADIUS, compute_training_channel_stats, generate_shard_scramble_targets,
     pack_xyz_as_image, prepare_sequence_batch,
+)
+
+
+ROOT = Path(__file__).resolve().parents[2]
+SAMPLE_FIELDS = (
+    'tensor_file',
+    'index_in_file',
+    'source_shard',
+    'source_index',
+    'split',
+    'label',
+    'num_atoms',
 )
 
 
@@ -105,23 +117,12 @@ def training_mean(directory, config):
 
 
 def saved_samples(directory, methods):
-    """Load the exact input saved by trained_maps, even if it was scrambled."""
-    for path in sorted(directory.glob('sample_*.safetensors')):
-        with safe_open(str(path), framework='pt', device='cpu') as f:
-            # Restore the exact input pose and the frame identifiers saved with the map.
-            sample = {key: json.loads(value) for key, value in f.metadata().items()}
-            for key in ('label', 'num_atoms', 'source_index', 'index_in_file', 'normalize'):
-                sample[key] = f.get_tensor(key).item()
-            sample['images'] = load_map_image(f)
-
-            # A saved map may explain a misclassification. Recompute it for the true
-            # class below if the original target differs from the frame label.
-            maps = {}
-            if f.get_tensor('target').item() == sample['label']:
-                available = f.keys()
-                maps = {name: f.get_tensor(name) for name in methods if name in available}
-
-        yield sample, maps
+    """Load the RGB frame referenced by each shard and reuse matching explanations."""
+    shards = sorted(directory.glob('shard_*.safetensors'))
+    if not shards:
+        raise FileNotFoundError(f'No map shards in {directory}')
+    for path in shards:
+        yield from read_shard(path, methods)
 
 
 def score_sample(model, sample, maps, methods, mean, args, sampler=None):
@@ -145,7 +146,7 @@ def score_sample(model, sample, maps, methods, mean, args, sampler=None):
                       mean, args.batch_size, random_seed=seed)
 
     # Step 4: Keep one row per method so we can pair scores by source frame.
-    fields = {key: sample[key] for key in SAMPLE_FIELDS if key != 'sample_id'}
+    fields = {key: sample[key] for key in SAMPLE_FIELDS}
     prediction = explanation.prediction
     return [dict(**fields, target=target, prediction=prediction, method=name,
                  reused_map=name in maps, **scores[name]) for name in methods]
@@ -155,7 +156,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
 
     # Input source and frame selection.
-    parser.add_argument('--maps-dir', type=Path, help='Existing trained_maps run, e.g. RUN/val/saliency')
+    parser.add_argument('--maps-dir', type=Path, help='Saved map directory, e.g. RUN/val/saliency/saliency_maps')
     parser.add_argument('--checkpoint', type=Path, help='Required unless inferred from --maps-dir')
     parser.add_argument('--input-dir', type=Path,
                         help='Raw coordinate shards (default: SAFETENSOR_DIR or dataset/safetensors)')
@@ -189,23 +190,13 @@ def main(argv=None):
         if args.shard_start is not None or args.shard_end is not None:
             parser.error('Saved maps already follow the shard selection of their original run')
 
-        settings = json.loads((args.maps_dir.parent / 'sanity_checks/settings.json').read_text())
-        # Older runs used zero IG even when their occlusion maps used a histogram.
-        # Recompute any maps whose baseline differs from the requested protocol.
+        settings = json.loads((args.maps_dir.parent / 'settings.json').read_text())
         reusable = set(methods) - {'random'}
-        saved_path = settings.get('rgb_histogram') or settings.get('occlusion_histogram')
-        saved_seed = settings.get('baseline_seed') if settings.get('rgb_histogram') else settings.get('occlusion_seed')
         if args.rgb_histogram or args.baseline_seed is not None:
             reusable -= BASELINE_METHODS
-            args.rgb_histogram = args.rgb_histogram or saved_path
-        else:
-            args.rgb_histogram = saved_path
-            if settings.get('baseline') != 'rgb_histogram':
-                reusable.discard('integrated_gradients')
-                if not saved_path:
-                    reusable.discard('occlusion')
+        args.rgb_histogram = args.rgb_histogram or settings['rgb_histogram']
         if args.baseline_seed is None:
-            args.baseline_seed = saved_seed
+            args.baseline_seed = settings['baseline_seed']
         source = settings['provenance']
         checkpoint = Path(source['checkpoint'])
         if args.checkpoint and args.checkpoint.resolve() != checkpoint.resolve():
@@ -273,19 +264,22 @@ def main(argv=None):
     totals = {method: [0., 0.] for method in methods}
     count = 0
 
-    for i, (sample, maps) in enumerate(islice(samples, args.limit or None)):
-        if bool(sample['normalize']) != config.get('normalize', True):
-            raise ValueError('Input normalization does not match the checkpoint')
-
-        rows = score_sample(model, sample, maps, methods, mean, args, sampler)
-        save_rows(output / f'sample_{i:08d}.safetensors', rows)
-
-        # The curves are on disk. Only the two AUC sums per method need to persist.
-        for row in rows:
-            total = totals[row['method']]
-            total[0] += row['deletion_auc']
-            total[1] += row['insertion_auc']
-        count += 1
+    selected = islice(samples, args.limit or None)
+    for index, (source, frames) in enumerate(groupby(selected, key=lambda pair: pair[0]['source_shard'])):
+        shard_rows = []
+        for sample, maps in frames:
+            if bool(sample['normalize']) != normalize:
+                raise ValueError('Input normalization does not match the checkpoint')
+            rows = score_sample(model, sample, maps, methods, mean, args, sampler)
+            shard_rows.extend(rows)
+            for row in rows:
+                total = totals[row['method']]
+                total[0] += row['deletion_auc']
+                total[1] += row['insertion_auc']
+            count += 1
+        name = Path(source).stem
+        shard = int(name.split('_shard_')[1].split('_')[0]) if '_shard_' in name else index
+        save_rows(output / f'shard_{shard:04d}.safetensors', shard_rows)
 
     if not count:
         raise ValueError('No samples selected')

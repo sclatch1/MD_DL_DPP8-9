@@ -19,10 +19,11 @@ def scramble_shard(source, destination, batch_size):
         # Assign targets by original row so batch size never changes the pairing.
         targets = generate_shard_scramble_targets(source.name, len(coords))
         transformed = torch.empty_like(coords)
-        for start in range(0, len(coords), batch_size):
+        for index, batch in enumerate(coords.split(batch_size)):
+            start = index * batch_size
             rows = slice(start, start + batch_size)
             transformed[rows] = scramble_coordinates(
-                coords[rows].float(), counts[rows], transforms=targets[rows]
+                batch.float(), counts[rows], transforms=targets[rows]
             )
 
         # Keep all other tensors and file metadata in the original shard.
