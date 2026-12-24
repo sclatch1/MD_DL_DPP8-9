@@ -173,6 +173,27 @@ are never overwritten.
 - `settings.json` records the common protocol. `COMPLETED.json` reports
   the number of frames processed in each shard.
 
+### Concurrent ranges in one output directory
+
+Give every job both bounds. The start is inclusive and the end is exclusive.
+For 219 training shards, submit the following command separately with bounds
+`0 55`, `55 110`, `110 165` and `165 219`, keeping all other settings identical.
+
+```bash
+python3 -m src.cli.trained_maps --model scnn --image-dir dataset/rgb_scrambled --splits train --methods saliency --shard-start 0 --shard-end 55 --output-dir output/SCNN
+```
+
+Jobs share `settings.json` and the two shard directories. Each job reserves
+its range before attribution starts (for example `settings_0000_0055.json`)
+and publishes its own `COMPLETED_0000_0055.json` on success. Overlapping ranges,
+different checkpoints or settings, and unbounded jobs cannot join an existing
+range run. A failed job retains its reservation to protect partial results.
+Use a fresh output directory for retries or trials with `--limit`, which
+reserves the entire requested range even if it writes only a few frames.
+
+Wait for every expected completion file before running deletion/insertion or
+aggregation. Both commands read the shared shard directories directly.
+
 After a run finishes, aggregate its metric shards on CPU. The summary contains means, sample
 standard deviations and counts of valid, undefined and total observations
 per layer and metric across frames.

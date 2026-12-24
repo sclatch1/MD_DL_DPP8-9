@@ -3,7 +3,8 @@
 import argparse
 import json
 import re
-from contextlib import ExitStack
+import time
+from contextlib import ExitStack, contextmanager
 from itertools import batched, groupby, islice
 from pathlib import Path
 
@@ -109,6 +110,73 @@ def write_shard(samples, roots, filename, args, model, sampler, resets):
     return count
 
 
+@contextmanager
+def reservation_lock(root):
+    """Serialise only the settings check and reservation, using atomic mkdir."""
+    root.parent.mkdir(parents=True, exist_ok=True)
+    lock = root.with_name(f'.{root.name}.lock')
+    deadline = time.monotonic() + 30
+    while True:
+        try:
+            lock.mkdir()
+            break
+        except FileExistsError:
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f'Could not reserve {root}. Check for an active job or stale {lock}')
+            time.sleep(0.1)
+    try:
+        yield
+    finally:
+        lock.rmdir()
+
+
+def reserve_outputs(jobs, start, end):
+    """Check all destinations before claiming any. Range settings persist after exit."""
+    shared = start is not None and end is not None
+    suffix = f'_{start:04d}_{end:04d}' if shared else ''
+    with ExitStack() as stack:
+        # Stable lock order also covers commands selecting several splits or methods.
+        for root in sorted(jobs):
+            stack.enter_context(reservation_lock(root))
+
+        common = {}
+        for root, settings in jobs.items():
+            protocol = dict(settings)
+            if shared:
+                protocol['shared_ranges'] = True
+                protocol['provenance'] = {k: v for k, v in settings['provenance'].items()
+                                          if k not in ('shard_start', 'shard_end')}
+            common[root] = json.dumps(protocol, indent=2)
+            if not root.exists():
+                continue
+            config = root / 'settings.json'
+            if not shared or not config.is_file():
+                raise FileExistsError(f'{root} already exists. Choose a new --output-dir.')
+            if json.loads(config.read_text()) != json.loads(common[root]):
+                raise FileExistsError(f'Incompatible settings in {root}. Choose a new --output-dir.')
+            for path in root.glob('settings_*_*.json'):
+                previous = json.loads(path.read_text())['provenance']
+                if start < previous['shard_end'] and previous['shard_start'] < end:
+                    raise FileExistsError(f'Shard range [{start}, {end}) overlaps {path}')
+            for folder in ('saliency_maps', 'layer_randomization'):
+                for path in (root / folder).glob('shard_*.safetensors'):
+                    if start <= int(path.stem.split('_')[1]) < end:
+                        raise FileExistsError(f'Existing shard: {path}')
+            if (root / f'COMPLETED{suffix}.json').exists():
+                raise FileExistsError(f'Range already completed in {root}')
+
+        for root, settings in jobs.items():
+            if not root.exists():
+                root.mkdir()
+                (root / 'saliency_maps').mkdir()
+                (root / 'layer_randomization').mkdir()
+                (root / 'settings.json').write_text(common[root])
+            if shared:
+                with (root / f'settings{suffix}.json').open('x') as file:
+                    json.dump(settings, file, indent=2)
+    return suffix
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     add_baseline_options(parser)
@@ -151,28 +219,21 @@ def main(argv=None):
         parser.error('Use a positive --batch-size. Batches above 1 require --methods saliency alone.')
     if args.limit < 0 or min(args.steps, args.ig_batch_size, args.perturbations) < 1:
         parser.error('Use a nonnegative limit and positive attribution batch sizes and steps')
+    if args.shard_start is not None and args.shard_start < 0:
+        parser.error('--shard-start must be nonnegative')
+    if args.shard_end is not None and args.shard_end <= (args.shard_start or 0):
+        parser.error('--shard-end must be greater than the first shard')
     checkpoint, model, sampler, layers = prepare_run(args)
     ir.validate_layers(model, layers)
     torch.manual_seed(args.seed)
     output = args.output_dir or ROOT / 'output' / args.model.upper()
     print(f'Checkpoint: {checkpoint}\nOutput: {output}', flush=True)
-    # A run owns each selected split/method directory. Leave sibling runs untouched.
-    for split in args.splits:
+    splits = dict.fromkeys(args.splits)
+    jobs = {}
+    for split in splits:
         for method in args.methods:
-            root = output / split / method
-            if root.exists():
-                raise FileExistsError(f'{root} already exists. Choose a new --output-dir.')
-
-    # Each layer has a fixed seed and starts from the same trained checkpoint.
-    resets = {layer: ir.randomize_layer(model, layer, args.seed) for layer in layers}
-    for split in dict.fromkeys(args.splits):
-        roots = {m: output / split / m for m in args.methods}
-        for method, root in roots.items():
             uses_baseline = method in BASELINE_METHODS
-            root.mkdir(parents=True)
-            (root / 'saliency_maps').mkdir()
-            (root / 'layer_randomization').mkdir()
-            settings = dict(
+            jobs[output / split / method] = dict(
                 method=method, layers=layers, seed=args.seed, target=args.target, limit=args.limit,
                 batchnorm='unchanged', initialization='independent layer reset',
                 batch_size=args.batch_size, steps=args.steps, perturbations=args.perturbations,
@@ -184,18 +245,30 @@ def main(argv=None):
                 provenance=dict(model=args.model, checkpoint=str(checkpoint.resolve()),
                                 image_dir=str(args.image_dir.resolve()), split=split,
                                 shard_start=args.shard_start, shard_end=args.shard_end))
-            (root / 'settings.json').write_text(json.dumps(settings, indent=2))
+
+    suffix = reserve_outputs(jobs, args.shard_start, args.shard_end)
+    # Each layer has a fixed seed and starts from the same trained checkpoint.
+    resets = {layer: ir.randomize_layer(model, layer, args.seed) for layer in layers}
+    for split in splits:
+        roots = {m: output / split / m for m in args.methods}
         samples = load_shards(args.image_dir, split, start=args.shard_start, end=args.shard_end)
         selected = islice(samples, args.limit or None)
         counts = {}
         for source, frames in groupby(selected, key=lambda s: s['source_shard']):
             match = re.search(r'_shard_(\d+)', Path(source).name)
+            if suffix and (not match or not args.shard_start <= int(match.group(1)) < args.shard_end):
+                raise ValueError(f'Source shard outside reserved range: {source}')
             index = int(match.group(1)) if match else len(counts)
             filename = f'shard_{index:04d}.safetensors'
             counts[filename] = write_shard(frames, roots, filename, args, model, sampler, resets)
             print(f'{split}: saved {filename} ({counts[filename]} frames)', flush=True)
         if not counts:
             raise ValueError(f'No {split} samples selected')
+        if suffix and not args.limit and len(counts) != args.shard_end - args.shard_start:
+            raise ValueError(f'Missing input shards for {split} range {suffix}')
         completed = dict(shards=counts, samples=sum(counts.values()), limit=args.limit)
         for root in roots.values():
-            (root / 'COMPLETED.json').write_text(json.dumps(completed, indent=2))
+            marker = root / f'COMPLETED{suffix}.json'
+            pending = marker.with_suffix('.part')
+            pending.write_text(json.dumps(completed, indent=2))
+            pending.replace(marker)
