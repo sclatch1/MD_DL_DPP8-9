@@ -149,6 +149,12 @@ python3 -m src.cli.trained_maps --model scnn --image-dir dataset/rgb_scrambled -
 python3 -m src.cli.trained_maps --model scnn --image-dir dataset/rgb_scrambled --splits val --methods occlusion
 ```
 
+Saliency-only runs process up to 64 frames per batch within each shard.
+Use `--batch-size 1` for single-frame processing or reduce the batch size
+to fit GPU memory. Runs including Integrated Gradients or Occlusion use one
+frame at a time. Each job keeps one independently randomised model per
+selected layer on the device and reuses it across batches, shards and splits.
+
 By default the command processes all shards in the split. Use `--shard-start`
 and `--shard-end` to select a subset. For a trial or repeat run, choose a
 fresh model directory with `--output-dir`. Existing split/method directories

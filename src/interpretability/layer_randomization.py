@@ -246,6 +246,24 @@ class Explanation:
         return float(self.logits[0, self.target])
 
 
+def explain_saliency_batch(model, x, targets=None):
+    """Keep the per-frame Explanation interface while running Captum once per batch."""
+    model.eval()
+    with torch.no_grad():
+        logits = model(x).cpu()
+    if targets is None:
+        targets = logits.argmax(dim=1).tolist()
+    elif isinstance(targets, int):
+        targets = [targets] * len(x)
+    if len(targets) != len(x) or any(t < 0 or t >= logits.shape[1] for t in targets):
+        raise ValueError('Expected one valid target class per frame')
+
+    maps = run_methods(model, x, targets, DEFAULT_IG_STEPS, DEFAULT_PERTURBATIONS,
+                       methods=('saliency',))
+    return [Explanation(logits[i:i+1], target, {'saliency': maps['saliency'][i:i+1]})
+            for i, target in enumerate(targets)]
+
+
 def explain(
     model,
     x,

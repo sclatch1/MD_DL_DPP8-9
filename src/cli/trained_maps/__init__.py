@@ -4,7 +4,7 @@ import argparse
 import json
 import re
 from contextlib import ExitStack
-from itertools import groupby, islice
+from itertools import batched, groupby, islice
 from pathlib import Path
 
 import torch
@@ -61,35 +61,52 @@ def load_shards(directory, split, *, start, end):
             yield from ir.load_images(shard, split)
 
 
-def write_shard(samples, roots, filename, args, model, sampler, layers):
-    """Compute each reference and reset once, sharing the baseline across methods."""
+def write_shard(samples, roots, filename, args, model, sampler, resets):
+    """Run each model on the batch, then write results in input order."""
     options = dict(methods=args.methods, steps=args.steps, perturbations=args.perturbations,
                    ig_batch_size=args.ig_batch_size)
+    count = 0
     with ExitStack() as stack:
-        for i, sample in enumerate(samples):
-            if i == 0:
-                writers = {m: ShardWriter(root, filename, m, layers, args.seed, sample, stack)
+        for batch in batched(samples, args.batch_size):
+            if count == 0:
+                writers = {m: ShardWriter(root, filename, m, list(resets), args.seed, batch[0], stack)
                            for m, root in roots.items()}
-            x = sample['images'].to(args.device)
+            x = torch.cat([sample['images'] for sample in batch]).to(args.device)
             if sampler:
-                options['baseline'] = sampler.baseline(sample, x.device)
-            trained = ir.explain(model, x, args.target, **options)
-            rows = {m: [] for m in roots}
-            for changed in ir.independent_resets(model, x, trained, layers, args.seed, **options):
-                scores = ir.compare_explanations(trained, changed, sample['num_atoms'])
-                for method, metrics in scores.items():
-                    metrics.update(randomized_prediction=changed.prediction,
-                                   randomized_target_logit=changed.target_logit)
-                    if method == 'integrated_gradients':
-                        metrics['ig_abs_delta'] = changed.maps['ig_convergence_delta'].abs().item()
-                    rows[method].append(metrics)
-                del changed
-            digest = _image_digest(sample['images'])
-            for method, writer in writers.items():
-                writer.append(sample, trained, digest, rows[method])
+                options['baseline'] = sampler.baseline(batch[0], x.device)
+
+            # IG and occlusion keep their existing single-frame baseline handling.
+            if args.methods == ('saliency',):
+                trained = ir.explain_saliency_batch(model, x, args.target)
+            else:
+                trained = [ir.explain(model, x, args.target, **options)]
+            targets = [reference.target for reference in trained]
+            rows = [{m: [] for m in roots} for _ in batch]
+
+            # Compare one layer at a time so reset maps never accumulate.
+            for reset in resets.values():
+                if args.methods == ('saliency',):
+                    changed = ir.explain_saliency_batch(reset, x, targets)
+                else:
+                    changed = [ir.explain(reset, x, targets[0], **options)]
+                for i, result in enumerate(changed):
+                    scores = ir.compare_explanations(trained[i], result, batch[i]['num_atoms'])
+                    for method, metrics in scores.items():
+                        metrics.update(randomized_prediction=result.prediction,
+                                       randomized_target_logit=result.target_logit)
+                        if method == 'integrated_gradients':
+                            metrics['ig_abs_delta'] = result.maps['ig_convergence_delta'].abs().item()
+                        rows[i][method].append(metrics)
+                del changed, result
+
+            for sample, reference, scores in zip(batch, trained, rows, strict=True):
+                digest = _image_digest(sample['images'])
+                for method, writer in writers.items():
+                    writer.append(sample, reference, digest, scores[method])
+            count += len(batch)
         for writer in writers.values():
             writer.finish()
-        return i + 1
+    return count
 
 
 def main(argv=None):
@@ -111,6 +128,8 @@ def main(argv=None):
         '--layers', nargs='+', help='Explicit layer names override the model defaults'
     )
     parser.add_argument('--seed', type=int, default=ir.DEFAULT_SEED, help='One layer randomization seed')
+    parser.add_argument('--batch-size', type=int,
+                        help='Frames per Saliency-only batch (default 64, other runs use 1)')
     parser.add_argument('--steps', type=int, default=DEFAULT_IG_STEPS)
     parser.add_argument('--ig-batch-size', type=int, default=DEFAULT_IG_BATCH_SIZE)
     parser.add_argument('--perturbations', type=int, default=DEFAULT_PERTURBATIONS)
@@ -126,6 +145,10 @@ def main(argv=None):
     parser.add_argument('--shard-end', type=int, help='Stop before this physical shard')
     args = parser.parse_args(argv)
     args.methods = tuple(dict.fromkeys(args.methods))
+    if args.batch_size is None:
+        args.batch_size = 64 if args.methods == ('saliency',) else 1
+    if args.batch_size < 1 or (args.batch_size != 1 and args.methods != ('saliency',)):
+        parser.error('Use a positive --batch-size. Batches above 1 require --methods saliency alone.')
     if args.limit < 0 or min(args.steps, args.ig_batch_size, args.perturbations) < 1:
         parser.error('Use a nonnegative limit and positive attribution batch sizes and steps')
     checkpoint, model, sampler, layers = prepare_run(args)
@@ -140,6 +163,8 @@ def main(argv=None):
             if root.exists():
                 raise FileExistsError(f'{root} already exists. Choose a new --output-dir.')
 
+    # Each layer has a fixed seed and starts from the same trained checkpoint.
+    resets = {layer: ir.randomize_layer(model, layer, args.seed) for layer in layers}
     for split in dict.fromkeys(args.splits):
         roots = {m: output / split / m for m in args.methods}
         for method, root in roots.items():
@@ -150,7 +175,8 @@ def main(argv=None):
             settings = dict(
                 method=method, layers=layers, seed=args.seed, target=args.target, limit=args.limit,
                 batchnorm='unchanged', initialization='independent layer reset',
-                steps=args.steps, perturbations=args.perturbations, ig_batch_size=args.ig_batch_size,
+                batch_size=args.batch_size, steps=args.steps, perturbations=args.perturbations,
+                ig_batch_size=args.ig_batch_size,
                 baseline='rgb_histogram' if uses_baseline else None,
                 baseline_seed=sampler.seed if uses_baseline else None,
                 rgb_histogram=str(sampler.path) if uses_baseline else None,
@@ -166,7 +192,7 @@ def main(argv=None):
             match = re.search(r'_shard_(\d+)', Path(source).name)
             index = int(match.group(1)) if match else len(counts)
             filename = f'shard_{index:04d}.safetensors'
-            counts[filename] = write_shard(frames, roots, filename, args, model, sampler, layers)
+            counts[filename] = write_shard(frames, roots, filename, args, model, sampler, resets)
             print(f'{split}: saved {filename} ({counts[filename]} frames)', flush=True)
         if not counts:
             raise ValueError(f'No {split} samples selected')
