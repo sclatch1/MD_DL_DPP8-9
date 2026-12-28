@@ -6,7 +6,7 @@ import os
 from typing import Any, Callable
 
 import torch
-from captum.attr import GuidedBackprop, Occlusion
+from captum.attr import GuidedBackprop
 from captum.attr import IntegratedGradients
 from captum.attr import LayerIntegratedGradients
 from captum.attr import Saliency
@@ -29,8 +29,8 @@ def solve_methods(interpreter: CaptumInterpreter, method_args) -> dict[str, Call
             interpreter.integrated_gradients, n_steps=method_args["integrated_gradients"]["steps"])
     if "saliency" in method_args:
         methods["saliency"] = interpreter.saliency
-    if "occlusion" in method_args:
-        methods["occlusion"] = partial(interpreter.occlusion, **method_args["occlusion"])
+    if "rise" in method_args:
+        methods["rise"] = partial(interpreter.rise, **method_args["rise"])
     if not methods:
         raise ValueError("No supported attribution method selected")
     return methods
@@ -190,34 +190,10 @@ class CaptumInterpreter:
             target=resolved_target,
         )
 
-    def occlusion(
-        self, 
-        inputs: torch.Tensor, 
-        target: int | torch.Tensor | None = None, 
-        *,
-        baselines: torch.Tensor,
-        patch_size: int = 1, 
-        shift_size: int = 1, 
-        perturbations_per_eval: int = 10,
-    ) -> AttributionResult:
-        if baselines is None:
-            raise ValueError("Occlusion requires a sampled RGB baseline")
+    @torch.no_grad()
+    def rise(self, inputs, target=None, *, baselines, rise_masks, perturbations_per_eval=10):
         self._prepare_model()
-        ablator = Occlusion(self.model)
-
-        with torch.enable_grad():
-            outputs = self.model(inputs)
-        resolved_target = self._resolve_target(outputs, target)
-
-        # Replace XYZ together. Captum repeats the joint score over the three channels.
-        attributions = ablator.attribute(
-            inputs, target=resolved_target, baselines=baselines,
-            sliding_window_shapes=(3, patch_size, patch_size),
-            strides=(1, shift_size, shift_size), perturbations_per_eval=perturbations_per_eval,
-        )[:, :1]
-
-        return AttributionResult(
-            attributions=attributions,
-            method="occlusion",
-            target=resolved_target,
-        )
+        if target is None:
+            target = self.model(inputs).argmax(dim=1).item()
+        scores = rise_masks.attribute(self.model, inputs, int(target), baselines, perturbations_per_eval)
+        return AttributionResult(attributions=scores, method="rise", target=target)

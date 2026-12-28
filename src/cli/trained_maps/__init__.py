@@ -13,10 +13,11 @@ import torch
 from src.interpretability import layer_randomization as ir
 from src.interpretability.adebayo_metrics import METRIC_SETTINGS
 from src.interpretability.results import _image_digest
+from src.interpretability.rise import RiseMasks
 from src.interpretability.rgb_baseline import BASELINE_METHODS, RGBBaseline, add_baseline_options
 from src.interpretability.shard_results import ShardWriter
 from src.interpretability.sanity_config import (
-    DEFAULT_IG_BATCH_SIZE, DEFAULT_IG_STEPS, DEFAULT_PERTURBATIONS, DEFAULT_TARGET, METHODS,
+    DEFAULT_IG_BATCH_SIZE, DEFAULT_IG_STEPS, DEFAULT_PERTURBATIONS, DEFAULT_TARGET, METHODS, RISE_SETTINGS,
 )
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -76,7 +77,9 @@ def write_shard(samples, roots, filename, args, model, sampler, resets):
             if sampler:
                 options['baseline'] = sampler.baseline(batch[0], x.device)
 
-            # IG and occlusion keep their existing single-frame baseline handling.
+            if 'rise' in args.methods:
+                options['rise_masks'] = RiseMasks(batch[0], x.device)
+
             if args.methods == ('saliency',):
                 trained = ir.explain_saliency_batch(model, x, args.target)
             else:
@@ -241,7 +244,7 @@ def main(argv=None):
                 baseline='rgb_histogram' if uses_baseline else None,
                 baseline_seed=sampler.seed if uses_baseline else None,
                 rgb_histogram=str(sampler.path) if uses_baseline else None,
-                metric_settings=METRIC_SETTINGS, occlusion_window=ir.OCCLUSION_WINDOW,
+                metric_settings=METRIC_SETTINGS, rise=RISE_SETTINGS if method == 'rise' else None,
                 provenance=dict(model=args.model, checkpoint=str(checkpoint.resolve()),
                                 image_dir=str(args.image_dir.resolve()), split=split,
                                 shard_start=args.shard_start, shard_end=args.shard_end))

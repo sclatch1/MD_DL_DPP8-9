@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import torch
-from captum.attr import IntegratedGradients, Occlusion, Saliency
+from captum.attr import IntegratedGradients, Saliency
 from safetensors import safe_open
 
 from src.interpretability.adebayo_metrics import similarity_metrics
@@ -22,8 +22,6 @@ from src.interpretability.sanity_config import (
     DEFAULT_SPLIT,
     LAYERS,
     METHODS,
-    OCCLUSION_SHIFT_SIZE,
-    OCCLUSION_WINDOW,
     SALIENCY_ABS_VALUES,
 )
 from src.models.DCNN import DCNN
@@ -118,12 +116,12 @@ def load_images(directory, split=DEFAULT_SPLIT):
 
 
 def run_methods(model, x, target, steps, perturbations, ig_batch_size=DEFAULT_IG_BATCH_SIZE,
-                methods=METHODS, baseline=None):
-    """Compute signed attributions for one fixed target; return raw CPU tensors."""
+                methods=METHODS, baseline=None, rise_masks=None):
+    """Compute attributions for one fixed target; return raw CPU tensors."""
     model.eval()
     results = {}
     if BASELINE_METHODS.intersection(methods) and (baseline is None or baseline.shape != x.shape):
-        raise ValueError('IG and occlusion require a sampled RGB baseline matching the input')
+        raise ValueError('IG and rise require a sampled RGB baseline matching the input')
 
     if 'integrated_gradients' in methods:
         # Integrate from the sampled RGB image and keep the convergence delta for diagnostics.
@@ -141,19 +139,13 @@ def run_methods(model, x, target, steps, perturbations, ig_batch_size=DEFAULT_IG
         )
         results['saliency'] = saliency.detach().cpu()
 
-    if 'occlusion' in methods:
-        with torch.no_grad():
-            scores = Occlusion(model).attribute(
-                x.detach(), target=target, baselines=baseline,
-                sliding_window_shapes=OCCLUSION_WINDOW,
-                strides=(1, OCCLUSION_SHIFT_SIZE, OCCLUSION_SHIFT_SIZE),
-                perturbations_per_eval=perturbations,
-            )
-            # Captum repeats a joint window's score across XYZ. Store it only once.
-            results['occlusion'] = scores[:, :1].cpu()
+    if 'rise' in methods:
+        if rise_masks is None:
+            raise ValueError('RISE requires frame-specific masks')
+        results['rise'] = rise_masks.attribute(model, x, target, baseline, perturbations).cpu()
 
     for name in methods:
-        expected = x[:, :1] if name == 'occlusion' else x
+        expected = x[:, :1] if name == 'rise' else x
         if results[name].shape != expected.shape or not torch.isfinite(results[name]).all():
             raise ValueError(f'{name}: invalid attribution output')
     return results
@@ -274,6 +266,7 @@ def explain(
     ig_batch_size=DEFAULT_IG_BATCH_SIZE,
     methods=METHODS,
     baseline=None,
+    rise_masks=None,
 ):
     """Use the predicted class for the reference, then pass that target to every reset."""
     model.eval()
@@ -285,7 +278,7 @@ def explain(
     if not 0 <= target < logits.shape[1]:
         raise ValueError('Target is outside the model class range')
 
-    maps = run_methods(model, x, target, steps, perturbations, ig_batch_size, methods, baseline)
+    maps = run_methods(model, x, target, steps, perturbations, ig_batch_size, methods, baseline, rise_masks)
     return Explanation(logits, target, maps)
 
 

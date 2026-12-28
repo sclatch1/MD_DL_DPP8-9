@@ -12,6 +12,7 @@ from src.data.data_preprocessing.utils import extract_pdb_file, extract_pdb_file
 from src.training.LabelEncoder import LabelEncoder
 from src.training.batch_preprocessing import pack_xyz_as_image, _coords_to_tensor, prepare_image_batch
 from src.interpretability.interpretability_utils import AttributionResult, CaptumInterpreter, _initilize_classification_model, solve_methods
+from src.interpretability.rise import RiseMasks
 from src.interpretability.rgb_baseline import BASELINE_METHODS, RGBBaseline, add_baseline_options
 from src.utils.resolvers import (
     _extract_class_name,
@@ -166,6 +167,7 @@ def generate_interpretability_attribution(
     sample: torch.Tensor,
     device: torch.device,
     baseline: torch.Tensor | None = None,
+    rise_masks=None,
 ) -> dict[str, AttributionResult]:
     """
     Generate interpretability insights using the model's output and the input sample.
@@ -181,10 +183,12 @@ def generate_interpretability_attribution(
     # for each method, compute the attribution and store the result
     for method, method_fn in methods.items():
         # .items -> (keys,values) -> (method, method_fn)
-        if method != "occlusion":
+        if method != "rise":
             sample_batch.requires_grad_(True)
         print(f"Generating interpretability insights using method: {method}")
         kwargs = {"baselines": baseline} if method in BASELINE_METHODS else {}
+        if method == "rise":
+            kwargs["rise_masks"] = rise_masks
         attributions = method_fn(inputs=sample_batch, target=target_idx, **kwargs)
         # store the attribution result in the dictionary
         attributions_results[method] = attributions
@@ -298,10 +302,8 @@ def arg_parser() -> argparse.Namespace:
     parser.add_argument("--pdb_directory", type=str, default=None, help="Path to a directory containing multiple PDB files for batch interpretability analysis. If provided, the tool will process all PDB files in the directory.")
     parser.add_argument("--output_dir", type=str, help="Directory to save interpretability results, defaults to 'interpretability_results' next to the pdb file if not provided")
     parser.add_argument("--model_checkpoint", type=str, help="Path to the trained model checkpoint for interpretability analysis", required=True)
-    parser.add_argument("--methods", nargs="+", default=["integrated_gradients"], help="List of interpretability methods to apply (e.g., 'integrated_gradients', 'saliency', 'occlusion').")
+    parser.add_argument("--methods", nargs="+", default=["integrated_gradients"], help="List of interpretability methods to apply (e.g., 'integrated_gradients', 'saliency', 'rise').")
     parser.add_argument("--ig_steps", type=int, default=50, help="Number of steps for Integrated Gradients approximation.")
-    parser.add_argument("--occlusion_patch_size", type=int, default=1, help="Patch size for occlusion attribution.")
-    parser.add_argument("--occlusion_shift_size", type=int, default=1, help="Shift size for occlusion attribution.")
     parser.add_argument("--binding_type", type=str, default=None, required=True, help="Binding type of the sample. Required for proper sample construction.", choices=["apo", "dpp8selective", "dpp9selective", "aselective", 'nonbinder'])
     parser.add_argument("--open_in_pymol", action="store_false", help="Whether to automatically open the generated colored PDBs in PyMOL after processing.")
     parser.add_argument("--perturbations_per_eval", type=int, default=10)
@@ -433,7 +435,8 @@ def execute_interpretability(pdb_file=None, pdb_directory=None, output_dir=None,
                          source_shard=sample_prefix, source_index=0)
             baseline = sampler.draw(frame, device, raw_xyz=True)
         sample_insights = generate_interpretability_attribution(
-            methods, predicted_class, sample_tensor, device, baseline)
+            methods, predicted_class, sample_tensor, device, baseline,
+            RiseMasks(frame, device) if "rise" in methods else None)
         predicted_class_label = class_labels[predicted_class]  # convert from tensor -> int (class label index) -> label name
 
         for method, attribution_result in sample_insights.items():
@@ -575,11 +578,7 @@ def main():
     args = arg_parser()
     method_args = {
         "integrated_gradients":{"steps": args.ig_steps},
-        "occlusion": {
-            "patch_size": args.occlusion_patch_size,
-            "perturbations_per_eval": args.perturbations_per_eval,
-            "shift_size": args.occlusion_shift_size
-        }, 
+        "rise": {"perturbations_per_eval": args.perturbations_per_eval},
         "saliency": {}
     }
 

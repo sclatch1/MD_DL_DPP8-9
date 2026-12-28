@@ -10,13 +10,13 @@ from safetensors import safe_open
 from src.rgb_distribution import RGBSampler
 
 
-BASELINE_METHODS = frozenset({'integrated_gradients', 'occlusion'})
+BASELINE_METHODS = frozenset({'integrated_gradients', 'rise'})
 HISTOGRAM_DIR = Path(__file__).resolve().parents[2] / 'dataset' / 'rgb_distributions'
 
 
 def add_baseline_options(parser):
     parser.add_argument('--rgb-histogram', type=Path,
-                        help='Joint RGB histogram for IG and occlusion (default: model-specific histogram)')
+                        help='Joint RGB histogram for IG and rise (default: model-specific histogram)')
     parser.add_argument('--baseline-seed', type=int, default=42,
                         help='Base seed for reproducible per-frame RGB draws')
 

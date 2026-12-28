@@ -146,12 +146,12 @@ its own directory under `output/SCNN/val/` in this example.
 ```bash
 python3 -m src.cli.trained_maps --model scnn --image-dir dataset/rgb_scrambled --splits val --methods saliency
 python3 -m src.cli.trained_maps --model scnn --image-dir dataset/rgb_scrambled --splits val --methods integrated_gradients
-python3 -m src.cli.trained_maps --model scnn --image-dir dataset/rgb_scrambled --splits val --methods occlusion
+python3 -m src.cli.trained_maps --model scnn --image-dir dataset/rgb_scrambled --splits val --methods rise
 ```
 
 Saliency-only runs process up to 64 frames per batch within each shard.
 Use `--batch-size 1` for single-frame processing or reduce the batch size
-to fit GPU memory. Runs including Integrated Gradients or Occlusion use one
+to fit GPU memory. Runs including Integrated Gradients or RISE use one
 frame at a time. Each job keeps one independently randomised model per
 selected layer on the device and reuses it across batches, shards and splits.
 
@@ -162,7 +162,7 @@ are never overwritten.
 
 - `saliency_maps/shard_0000.safetensors` stores trained maps of shape
   `[frames, channels, 168, 168]`, with three channels for gradients and one
-  for occlusion. It includes labels, targets, logits, atom counts, source
+  for RISE. It includes labels, targets, logits, atom counts, source
   indices, RGB batch references and checksums, and the IG delta when applicable.
   Keep the original RGB files at their recorded paths.
 - `layer_randomization/shard_0000.safetensors` stores four similarity measures,
@@ -209,7 +209,16 @@ python3 -m src.cli.deletion_insertion --maps-dir output/SCNN/val/saliency/salien
 See the [function and configuration guide](docs/sanity_checks_functions.md) for
 an explanation of every sanity-check function and where to change defaults.
 
-Integrated Gradients and occlusion share a sampled reference image per frame.
+RISE draws 4,000 independent 84 × 84 binary masks per frame with keep
+probability 0.9. It upsamples them bilinearly and randomly crops to 168 × 168.
+One mask blends all XYZ channels with the sampled baseline. Scores are target
+softmax probabilities, weighted by visibility and summed over masks, then
+divided by 4,000 × 0.9. Padding scores are zero. The same frame-specific masks
+are reused across layer resets. Set `--perturbations` to change the number
+of masks evaluated together (default 8). Fixed settings live in
+`src/interpretability/sanity_config.py`.
+
+Integrated Gradients and RISE share a sampled reference image per frame.
 The runner draws one RGB triplet per atom and fixes it across layer resets.
 The default histogram is `dataset/rgb_distributions/scrambled.safetensors`
 for SCNN and `dataset/rgb_distributions/unscrambled.safetensors` for DCNN.
@@ -221,7 +230,7 @@ to use a particular trained model and `--target` to explain a fixed class.
 
 For the SCNN, each layer (`conv1`, `conv2`, `fc1`, `fc2`, `fc3`) is independently reinitialized
 from a fresh trained-model copy, including weights and bias.
-All three methods (Integrated Gradients, Saliency, Occlusion) explain the same
+All three methods (Integrated Gradients, Saliency, RISE) explain the same
 original target class throughout. There is no retraining or cumulative reset.
 Use a trusted checkpoint matching the selected architecture.
 
@@ -240,7 +249,7 @@ Install the updated dependencies on GPULab before using the same command:
 python -m pip install -r requirements-interpretability.txt
 ```
 
-Spearman ranks one score per valid atom for occlusion and three coordinate
+Spearman ranks one score per valid atom for RISE and three coordinate
 scores per valid atom for the gradient methods. Ties receive average ranks. For the spatial metrics, we sum
 signed channels and divide each map by its maximum absolute valid value to keep
 values within [-1, 1]. SSIM uses data_range=2 and a uniform 5x5 window. HOG uses
@@ -272,5 +281,5 @@ Generate similarity plots later with
 
 Use `--layers conv1 fc3` to select layers. The default layer seed is 42.
 Each frame uses one trained reference and one reset per selected layer
-(5 for SCNN and 12 for DCNN). Whole-atom occlusion is expensive. Always use a new
+(5 for SCNN and 12 for DCNN). RISE is expensive. Always use a new
 output directory; a failed run retains partial metrics without a completion marker.

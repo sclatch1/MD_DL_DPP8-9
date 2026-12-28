@@ -20,11 +20,7 @@ THRESHOLD = 0.5
 
 METHOD_ARGS = {
     "integrated_gradients": {"steps": 50},
-    "occlusion": {
-        "patch_size": 1,
-        "perturbations_per_eval": 2048,
-        "shift_size": 1,
-    },
+    "rise": {"perturbations_per_eval": 64},
     "saliency": {},
 }
 

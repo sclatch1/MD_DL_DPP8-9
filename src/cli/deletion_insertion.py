@@ -15,6 +15,7 @@ from safetensors import safe_open
 
 from src.interpretability import layer_randomization as ir
 from src.interpretability.deletion_insertion import STEPS, evaluate
+from src.interpretability.rise import RiseMasks
 from src.interpretability.rgb_baseline import BASELINE_METHODS, RGBBaseline, add_baseline_options, frame_seed
 from src.interpretability.results import save_rows
 from src.interpretability.shard_results import read_shard
@@ -136,6 +137,7 @@ def score_sample(model, sample, maps, methods, mean, args, sampler=None):
     explanation = ir.explain(
         model, image, target, methods=missing, steps=args.steps,
         baseline=baseline,
+        rise_masks=RiseMasks(sample, image.device) if 'rise' in missing else None,
         ig_batch_size=args.ig_batch_size, perturbations=args.perturbations,
     )
     attributions = {**maps, **{name: explanation.maps[name] for name in missing}}
