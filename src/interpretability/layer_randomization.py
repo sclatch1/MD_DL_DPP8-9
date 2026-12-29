@@ -141,7 +141,7 @@ def run_methods(model, x, target, steps, perturbations, ig_batch_size=DEFAULT_IG
 
     if 'rise' in methods:
         if rise_masks is None:
-            raise ValueError('RISE requires frame-specific masks')
+            raise ValueError('RISE requires shared masks')
         results['rise'] = rise_masks.attribute(model, x, target, baseline, perturbations).cpu()
 
     for name in methods:

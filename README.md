@@ -209,12 +209,13 @@ python3 -m src.cli.deletion_insertion --maps-dir output/SCNN/val/saliency/salien
 See the [function and configuration guide](docs/sanity_checks_functions.md) for
 an explanation of every sanity-check function and where to change defaults.
 
-RISE draws 4,000 independent 84 × 84 binary masks per frame with keep
+RISE draws 4,000 independent 84 × 84 binary masks per job with keep
 probability 0.9. It upsamples them bilinearly and randomly crops to 168 × 168.
 One mask blends all XYZ channels with the sampled baseline. Scores are target
 softmax probabilities, weighted by visibility and summed over masks, then
-divided by 4,000 × 0.9. Padding scores are zero. The same frame-specific masks
-are reused across layer resets. Set `--perturbations` to change the number
+divided by 4,000 × 0.9. Padding scores are zero. Each job uses the same fixed seed and
+reuses the full-resolution masks across frames, shards, splits and layer resets.
+The mask bank occupies about 431 MiB on the inference device. Set `--perturbations` to change the number
 of masks evaluated together (default 8). Fixed settings live in
 `src/interpretability/sanity_config.py`.
 
