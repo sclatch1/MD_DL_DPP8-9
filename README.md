@@ -138,6 +138,13 @@ This project provides a Docker image for reproducible environments with PyTorch 
 
 - Example usage: `cat example_usage.txt`
 
+### Tune Integrated Gradients
+
+Run `python3 -m src.cli.ig_tuning --model scnn` or `python3 -m src.cli.ig_tuning --model dcnn`
+on the intended GPU. The [tuning guide](src/cli/ig_tuning/README.md) explains the
+validation sample, timing limits, convergence checks and plots. Tuning leaves
+production defaults and existing maps unchanged.
+
 ### Sharded attribution runs
 
 Run `trained_maps` once per split and attribution method. Each command creates

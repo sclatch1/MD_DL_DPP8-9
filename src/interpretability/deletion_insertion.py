@@ -8,7 +8,7 @@ import torch
 STEPS = 100
 
 
-def rank_atoms(attribution, num_atoms):
+def atom_relevance(attribution, num_atoms):
     """Match the authors' normalize() and importance() on valid pixels only."""
     # Flatten [1, 3, H, W] to [3, num_atoms] in the original atom order.
     # Clip each coordinate before summing so negative values cannot cancel positive ones.
@@ -20,10 +20,12 @@ def rank_atoms(attribution, num_atoms):
 
     # One pixel represents one atom. Its score is the sum of its normalized XYZ
     # attributions. For example, [0.8, 0.1, 0.0] contributes 0.9.
-    # Sorting negative scores puts the highest score first, so order[rank] = atom index.
-    relevance = normalized.sum(dim=0).numpy()
+    return normalized.sum(dim=0).numpy()
 
-    # Rank atoms from most to least relevant.
+
+def rank_atoms(attribution, num_atoms):
+    relevance = atom_relevance(attribution, num_atoms)
+    # Sorting negative scores puts the highest score first, so order[rank] = atom index.
     return torch.from_numpy(np.argsort(-relevance))
 
 

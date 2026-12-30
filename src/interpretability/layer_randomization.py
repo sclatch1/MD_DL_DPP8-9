@@ -56,19 +56,24 @@ def load_model(checkpoint, device):
     return model.to(device).eval()
 
 
-def load_images(directory, split=DEFAULT_SPLIT):
-    """Stream saved image tensors with labels, valid-atom counts, and source metadata."""
+def belongs_to_split(source, split):
+    return any(p == split or p.startswith(f'{split}_shard_') for p in Path(source).parts)
+
+
+def load_images(directory, split=DEFAULT_SPLIT, *, indices_by_file=None):
+    """Stream saved images, optionally reading only selected rows of each batch file."""
     directory = Path(directory)
     if not directory.is_dir():
         raise FileNotFoundError(f'Image directory does not exist: {directory}')
 
     count = 0
-    for path in sorted(directory.rglob('*.safetensors')):
+    paths = directory.rglob('*.safetensors') if indices_by_file is None else indices_by_file
+    for path in sorted(paths):
         with safe_open(str(path), framework='pt', device='cpu') as f:
             metadata = f.metadata() or {}
             source = metadata.get('source_shard', str(path))
             normalize = metadata.get('normalize', 'true') != 'false'
-            if not any(p == split or p.startswith(f'{split}_shard_') for p in Path(source).parts):
+            if not belongs_to_split(source, split):
                 continue
 
             if not {'images', 'labels', 'num_atoms'}.issubset(f.keys()):
@@ -83,7 +88,8 @@ def load_images(directory, split=DEFAULT_SPLIT):
                     raise ValueError(f'{path}: invalid {key} shape')
 
             # Slice one frame at a time and retain the batch dimension for Captum.
-            for i in range(shape[0]):
+            indices = range(shape[0]) if indices_by_file is None else indices_by_file[path]
+            for i in indices:
                 x = f.get_slice('images')[i : i + 1].clone().contiguous()
                 label = int(f.get_slice('labels')[i : i + 1].item())
                 n = int(f.get_slice('num_atoms')[i : i + 1].item())
