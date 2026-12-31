@@ -40,3 +40,19 @@ at the paths recorded by the run. Use a trusted project checkpoint.
 Only saved logits and labels are scanned across the split. Input verification,
 activation tracing and gradient checks apply to sampled frames. No new
 randomizations are run.
+
+## Compare standardized RGB with the unnormalized DCNN checkpoint
+
+```bash
+python3 -m src.cli.debug_dcnn --compare --frames 16
+```
+
+This checks the same sampled frames and weights twice. The second pass reverses
+the saved RGB standardization (subject to float32 rounding), then uses the
+evaluation code to center valid XYZ positions without scaling. For original
+coordinates, append `--xyz-dir PATH` pointing to the unscrambled XYZ shards.
+The command verifies source labels, counts and coordinates before using them.
+
+Check the final paired accuracy, nonzero gradient counts and logit range.
+The second pass explains its own predictions unless the run used a fixed target.
+Compare variation at transition1 in both traces. This is a sample check only.

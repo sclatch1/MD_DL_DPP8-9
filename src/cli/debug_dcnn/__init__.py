@@ -7,6 +7,7 @@ from pathlib import Path
 import torch
 from safetensors import safe_open
 
+from .compare import evaluation_input, report_comparison
 from src.interpretability.adebayo_metrics import METRICS
 from src.interpretability.layer_randomization import load_model
 from src.interpretability.results import _image_digest, load_rows
@@ -74,7 +75,12 @@ def check_metadata(meta, config, split):
                     print(f'WARNING {key} differs between RGB and checkpoint')
 
 
-def read_inputs(path, config, split, frames):
+def read_inputs(path, config, split, frames, compare=False, xyz_dir=None):
+    corrected = []
+    if compare:
+        policy = 'scramble' if split == 'train' else 'scramble_eval'
+        if config.get('normalize') is not False or config.get(policy) is not False:
+            raise ValueError('Comparison requires an unnormalized, unscrambled checkpoint')
     images, maps = [], []
     seen = set()
     with safe_open(path, framework='pt', device='cpu') as f:
@@ -91,9 +97,10 @@ def read_inputs(path, config, split, frames):
             file = files[ids[i].item()]
             j = indices[i].item()
             with safe_open(file, framework='pt', device='cpu') as batch:
+                meta = batch.metadata() or {}
                 if file not in seen:
                     print('RGB source', file)
-                    check_metadata(batch.metadata() or {}, config, split)
+                    check_metadata(meta, config, split)
                     seen.add(file)
                 x = batch.get_slice('images')[j:j+1]
                 for key, column in [('labels', labels), ('num_atoms', counts)]:
@@ -101,6 +108,8 @@ def read_inputs(path, config, split, frames):
                         raise ValueError(f'{key} changed for {file} row {j}')
             if _image_digest(x) != bytes(hashes[i].tolist()).hex():
                 raise ValueError(f'Input checksum mismatch for {file} row {j}')
+            if compare:
+                corrected.append(evaluation_input(x, meta, j, labels[i].item(), counts[i].item(), xyz_dir))
             images.append(x)
             maps.append(f.get_slice('saliency')[i:i+1])
     x = torch.cat(images)
@@ -116,7 +125,7 @@ def read_inputs(path, config, split, frames):
     print('Verified input checksums, labels, atom counts and padding')
     print('Valid XYZ min/max', xyz.amin(0).tolist(), xyz.amax(0).tolist())
     print('Valid XYZ mean/std', xyz.mean(0).tolist(), xyz.std(0).tolist())
-    return x, targets[rows], logits[rows], torch.cat(maps), valid
+    return x, targets[rows], logits[rows], torch.cat(maps), valid, labels[rows], torch.cat(corrected) if compare else None
 
 
 def trace(model, x, targets, detailed=False):
@@ -145,6 +154,8 @@ def trace(model, x, targets, detailed=False):
     try:
         x = x.detach().requires_grad_(True)
         logits = model(x)
+        if targets is None:
+            targets = logits.detach().argmax(1)
         gradient, = torch.autograd.grad(logits.gather(1, targets[:, None]).sum(), x)
     finally:
         for handle in handles:
@@ -161,7 +172,11 @@ def main(argv=None):
     parser.add_argument('--frames', type=int, default=8)
     parser.add_argument('--device', default='cuda' if torch.cuda.is_available() else 'cpu')
     parser.add_argument('--detailed', action='store_true', help='Include nested DenseNet modules')
+    parser.add_argument('--compare', action='store_true', help='Replay centered, unscaled evaluation inputs')
+    parser.add_argument('--xyz-dir', type=Path, help='Use original XYZ shards for the comparison')
     args = parser.parse_args(argv)
+    if args.xyz_dir and not args.compare:
+        parser.error('--xyz-dir requires --compare')
     root = args.root
     shards = sorted((root / 'saliency_maps').glob('shard_*.safetensors'))
     if not shards or args.frames < 2:
@@ -179,7 +194,8 @@ def main(argv=None):
     config = json.loads(checkpoint.with_name('training_config.json').read_text())
     for key in ('model_class', 'model_args', 'normalize', 'channel_stats', 'scramble', 'scramble_eval'):
         print(key, config.get(key))
-    x, targets, saved, maps, valid = read_inputs(selected, config, provenance['split'], args.frames)
+    x, targets, saved, maps, valid, labels, corrected = read_inputs(
+        selected, config, provenance['split'], args.frames, args.compare, args.xyz_dir)
     model = load_model(checkpoint, args.device)
     print('Model', type(model).__name__, 'training', model.training, 'targets', targets.tolist())
     for name, value in model.state_dict().items():
@@ -194,3 +210,11 @@ def main(argv=None):
         zero = (values == 0).flatten(1).all(1).sum().item()
         print(f'{name} valid coordinates: zero frames={zero}/{len(x)} max abs={values.abs().max():.6g} '
               f'nonfinite={(~values.isfinite()).sum()}')
+
+    if args.compare:
+        print('\nCheckpoint preprocessing from', args.xyz_dir or 'inverted RGB scaling (approximate XYZ)')
+        print('Centered valid XYZ std', corrected.flatten(2).transpose(1, 2)[valid].std(0).tolist())
+        # Preserve a fixed target if configured. Otherwise explain each new prediction.
+        fixed = targets.to(args.device) if settings.get('target') is not None else None
+        after = trace(model, corrected.to(args.device), fixed, args.detailed)
+        report_comparison(labels, valid, (logits, gradients), after)
